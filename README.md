@@ -1,0 +1,39 @@
+# AI Research & Execution Agent
+
+A production-minded AI application built incrementally
+using open-source technologies.
+
+## Tech Stack
+
+- React + TypeScript + Vite
+- Python + FastAPI
+- PostgreSQL
+- SQLAlchemy
+- Docker Compose
+
+## Prerequisites
+
+- Python 3.15+
+- Node.js 26+
+- Docker Desktop
+- Git
+
+## Setup
+
+1. Clone the repository.
+2. Copy `.env.example` to `.env`.
+3. Configure local environment variables.
+4. Run:
+
+   docker compose up --build
+
+## Services
+
+- Frontend: http://localhost:5173
+- Backend: http://localhost:8000
+- API Documentation: http://localhost:8000/docs
+- Database: localhost:5432
+
+## Project Status
+
+Day 1: Application foundation.
