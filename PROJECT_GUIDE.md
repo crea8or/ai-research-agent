@@ -28,11 +28,16 @@ The project is at **Day 1/application foundation** stage. The AI agent and resea
 - `frontend/src/index.css` — global frontend styles.
 - `frontend/package.json` — React/Vite dependencies and commands.
 - `backend/` — Python FastAPI API.
-- `backend/app/main.py` — creates the FastAPI app, enables CORS, and registers routes.
+- `backend/app/main.py` — application entrypoint; loads settings, logging, CORS, exception handling, and routes.
+- `backend/app/config.py` — typed application settings loaded from `.env` using Pydantic.
+- `backend/app/database.py` — creates the SQLModel engine and database session generator.
+- `backend/app/dependencies.py` — defines the reusable FastAPI `SessionDep` database dependency.
 - `backend/app/routes.py` — HTTP endpoint definitions.
-- `backend/app/database.py` — creates the database engine and session.
-- `backend/app/config.py` — reserved for configuration; currently empty.
-- `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, and Pydantic dependencies.
+- `backend/app/services/health_service.py` — database health-check business logic.
+- `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
+- `backend/app/logging_config.py` — application logging configuration.
+- `backend/app/services/` — service-layer code shared with or reused by routes.
+- `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, and dotenv dependencies.
 - `docker-compose.yml` — starts the frontend, backend, and database.
 - `.env.example` — environment/configuration template.
 - `README.md` — setup summary and service URLs.
@@ -46,13 +51,16 @@ Generated dependencies such as `node_modules/`, `dist/`, virtual environments, a
 3. `App.tsx` renders the page and performs an API request.
 4. `frontend/src/index.css` supplies global styling.
 
-Inside `App.tsx`, React starts with `health` set to `null`. The `useEffect` hook calls:
+Inside `App.tsx`, React starts with `health` set to `null`. The `useEffect` hook calls the backend in parallel:
 
 ```text
 VITE_API_BASE_URL + "/health"
+VITE_API_BASE_URL + "/health/database"
 ```
 
-The response updates React state. That state controls whether backend/database status or an error is displayed.
+The backend health is required for the UI to show status. The database result is optional: a successful database response sets `database` to `connected`; otherwise it remains `disconnected`.
+
+This means the frontend no longer depends on one endpoint returning both backend and database status.
 
 `package.json` provides:
 
@@ -62,24 +70,33 @@ The response updates React state. That state controls whether backend/database s
 
 ## Backend flow
 
-`backend/app/main.py` creates the FastAPI application, allows requests from `http://localhost:5173`, permits `GET` methods, and registers the router.
+`backend/app/main.py` loads typed settings through `get_settings()` and creates the FastAPI application.
+
+- Application name, description, and version come from `config.py`.
+- CORS is restricted using `FRONTEND_URL`.
+- Logging is configured before routes run.
+- Unhandled exceptions use `handle_unexpected_exception`.
+- `routes.py` is registered as the application router.
 
 `backend/app/routes.py` exposes:
 
 | Method | Path      | Purpose                         |
 | ------ | --------- | ------------------------------- |
-| `GET`  | `/`       | Returns a welcome message       |
-| `GET`  | `/health` | Checks that PostgreSQL responds |
+| `GET` | `/` | Returns a welcome message and running status |
+| `GET` | `/health` | Returns basic backend health |
+| `GET` | `/health/database` | Opens a database session and runs the database health service |
 
-The health endpoint opens a SQLModel session using `engine` from `database.py`, executes `SELECT 1`, and returns:
+The basic health endpoint returns:
 
 ```json
-{ "status": "healthy", "database": "connected" }
+{ "status": "healthy" }
 ```
 
-If database access fails, FastAPI returns HTTP `503` with `Database unavailable`.
+The database endpoint depends on `SessionDep`, defined in `dependencies.py`. `SessionDep` resolves `get_session()` from `database.py` and provides the route with a SQLModel `Session`.
 
-`database.py` creates the SQLAlchemy/SQLModel engine from `DATABASE_URL`. `pool_pre_ping=True` verifies database connections before reuse.
+The route passes that session to `check_database_connection()` in `services/health_service.py`, which executes `SELECT 1`.
+
+`database.py` creates the SQLAlchemy/SQLModel engine from the typed `DATABASE_URL` setting. `pool_pre_ping=True` verifies database connections before reuse.
 
 FastAPI documentation is available at `http://localhost:8000/docs`.
 
@@ -91,21 +108,30 @@ Docker Compose reads `.env` for database credentials and URLs.
 2. The backend waits for PostgreSQL, then starts Uvicorn on port `8000`.
 3. The frontend starts Vite on port `5173`.
 4. The browser loads `App.tsx`.
-5. React sends `fetch("http://localhost:8000/health")`.
-6. FastAPI receives the request through `main.py` and `routes.py`.
-7. `routes.py` uses `database.py` and `DATABASE_URL` to connect to PostgreSQL.
-8. JSON status travels back to React and updates the UI.
+5. React sends `/health` and `/health/database` requests in parallel.
+6. `main.py` configures FastAPI and forwards requests to `routes.py`.
+7. `/health/database` asks FastAPI's `SessionDep` dependency for a database session.
+8. `dependencies.py` calls `get_session()` from `database.py`.
+9. `health_service.py` executes `SELECT 1` through that session.
+10. JSON status travels back to React and updates the UI.
 
 ```text
 index.html
   -> main.tsx
   -> App.tsx
-  -> fetch(VITE_API_BASE_URL + "/health")
+  -> Promise.allSettled([
+       fetch("/health"),
+       fetch("/health/database")
+     ])
   -> main.py
   -> routes.py
-  -> database.py
-  -> PostgreSQL
-  -> JSON response
+  -> /health ----------------> JSON { status: "healthy" }
+  -> /health/database
+       -> dependencies.py (SessionDep)
+       -> database.py (Session)
+       -> services/health_service.py (SELECT 1)
+       -> PostgreSQL
+       -> JSON database status
   -> React state
   -> rendered UI
 ```
@@ -119,6 +145,10 @@ Copy `.env.example` to `.env`, then configure:
 - `POSTGRES_PASSWORD`
 - `DATABASE_URL`
 - `VITE_API_BASE_URL`
+- `APP_NAME`
+- `APP_VERSION`
+- `ENVIRONMENT`
+- `FRONTEND_URL`
 
 Inside Docker, the backend uses host `db`. In the browser, the frontend uses `localhost:8000`.
 
@@ -155,8 +185,11 @@ git push
 4. `frontend/src/main.tsx`
 5. `frontend/src/App.tsx`
 6. `backend/app/main.py`
-7. `backend/app/routes.py`
-8. `backend/app/database.py`
+7. `backend/app/config.py`
+8. `backend/app/routes.py`
+9. `backend/app/dependencies.py`
+10. `backend/app/database.py`
+11. `backend/app/services/health_service.py`
 
 ## How to maintain this guide
 
@@ -166,6 +199,7 @@ Update this file in the same change that modifies project structure or behavior.
 - Update request-flow diagrams for new UI, API, database, or external-service paths.
 - Add every public endpoint to the endpoint table.
 - Add environment variables to the configuration section.
+- Add new backend modules to the folder structure and explain their call relationship.
 - Add new Docker services to the services table.
 - Remove outdated text instead of retaining temporary documentation.
 - Update `README.md` only for setup or entry-point changes.
