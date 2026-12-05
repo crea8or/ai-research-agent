@@ -1,5 +1,7 @@
 # AI Research & Execution Agent
 
+For the maintained project structure, file relationships, runtime flow, and extension notes, see [PROJECT_GUIDE.md](PROJECT_GUIDE.md).
+
 A production-minded AI application built incrementally
 using open-source technologies.
 
