@@ -2,7 +2,12 @@ import os
 
 from sqlmodel import SQLModel, create_engine, Session
 
-DATABASE_URL = os.getenv("DATABASE_URL")
+from app.config import get_settings
+
+settings = get_settings()
+
+
+DATABASE_URL = settings.database_url
 
 engine  = create_engine(
     DATABASE_URL,

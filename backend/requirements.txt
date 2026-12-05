@@ -3,3 +3,5 @@ uvicorn[standard]
 sqlmodel
 psycopg[binary]
 alembic
+pydantic-settings
+python-dotenv

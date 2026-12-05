@@ -12,15 +12,36 @@ function App() {
   useEffect(() => {
     const apiUrl = import.meta.env.VITE_API_BASE_URL;
 
-    fetch(`${apiUrl}/health`)
-      .then((response) => {
-        if (!response.ok) {
+    const checkSystemHealth = async () => {
+      try {
+        const [healthResult, dbResult] = await Promise.allSettled([
+          fetch(`${apiUrl}/health`),
+          fetch(`${apiUrl}/health/database`),
+        ]);
+
+        if (healthResult.status === "rejected" || !healthResult.value.ok) {
           throw new Error("Backend health check failed");
         }
-        return response.json();
-      })
-      .then(setHealth)
-      .catch((err: Error) => setError(err.message));
+        const healthData = await healthResult.value.json();
+
+        let databaseStatus = "disconnected";
+        if (dbResult.status === "fulfilled" && dbResult.value.ok) {
+          const dbData = await dbResult.value.json();
+          databaseStatus = dbData.database;
+        }
+
+        setHealth({
+          status: healthData.status,
+          database: databaseStatus,
+        });
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : "An unknown error occurred",
+        );
+      }
+    };
+
+    checkSystemHealth();
   }, []);
 
   return (

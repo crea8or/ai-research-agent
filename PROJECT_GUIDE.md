@@ -66,15 +66,15 @@ The response updates React state. That state controls whether backend/database s
 
 `backend/app/routes.py` exposes:
 
-| Method | Path | Purpose |
-|---|---|---|
-| `GET` | `/` | Returns a welcome message |
-| `GET` | `/health` | Checks that PostgreSQL responds |
+| Method | Path      | Purpose                         |
+| ------ | --------- | ------------------------------- |
+| `GET`  | `/`       | Returns a welcome message       |
+| `GET`  | `/health` | Checks that PostgreSQL responds |
 
 The health endpoint opens a SQLModel session using `engine` from `database.py`, executes `SELECT 1`, and returns:
 
 ```json
-{"status": "healthy", "database": "connected"}
+{ "status": "healthy", "database": "connected" }
 ```
 
 If database access fails, FastAPI returns HTTP `503` with `Database unavailable`.
@@ -124,17 +124,27 @@ Inside Docker, the backend uses host `db`. In the browser, the frontend uses `lo
 
 ## Services and ports
 
-| Service | Container | URL |
-|---|---|---|
-| Frontend | `ai-agent-frontend` | `http://localhost:5173` |
-| Backend | `ai-agent-backend` | `http://localhost:8000` |
-| API documentation | `ai-agent-backend` | `http://localhost:8000/docs` |
-| PostgreSQL | `ai-agent-db` | `localhost:5432` |
+| Service           | Container           | URL                          |
+| ----------------- | ------------------- | ---------------------------- |
+| Frontend          | `ai-agent-frontend` | `http://localhost:5173`      |
+| Backend           | `ai-agent-backend`  | `http://localhost:8000`      |
+| API documentation | `ai-agent-backend`  | `http://localhost:8000/docs` |
+| PostgreSQL        | `ai-agent-db`       | `localhost:5432`             |
 
 Run everything with:
 
 ```bash
 docker compose up --build
+```
+
+Useful Commands:
+
+```bash
+docker compose logs -f backend
+
+git add .
+git commit -m "refactor: establish structured backend architecture"
+git push
 ```
 
 ## Best beginner reading order
