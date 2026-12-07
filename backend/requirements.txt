@@ -8,3 +8,8 @@ python-dotenv
 pwdlib[argon2]
 PyJWT
 email-validator
+
+# Testing
+pytest
+pytest-cov
+httpx

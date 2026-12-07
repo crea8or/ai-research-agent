@@ -1,3 +1,4 @@
 *.css linguist-detectable=false
 static/* linguist-vendored
 *.css linguist-generated
+*.sh text eol=lf

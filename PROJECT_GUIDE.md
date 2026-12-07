@@ -236,9 +236,21 @@ python -m alembic revision --autogenerate -m "describe schema change"
 python -m alembic upgrade head
 
 docker compose up --build -d
+
 ```
 
-The backend container automatically applies pending Alembic migrations before starting Uvicorn. If a volume reset removed the database schema, recreate the backend with `docker compose up --build -d backend`; registered accounts must be created again after the reset.
+The backend container automatically applies pending Alembic migrations, runs tests with coverage, then starts Uvicorn. Configure these startup checks in `.env`:
+
+```env
+TEST_MODE=all
+RUN_COVERAGE=true
+```
+
+Set `TEST_MODE` to `unit` or `integration` to run only that suite, or to `none` to skip tests. Set `RUN_COVERAGE=false` to run the selected tests without a coverage report. These settings take effect when the backend container is recreated with `docker compose up --build -d backend`.
+
+If a volume reset removed the database schema, recreate the backend with `docker compose up --build -d backend`; registered accounts must be created again after the reset.
+
+Apply settings with `docker compose up -d backend`. The checks run whenever the backend container starts; if it’s already running, `docker compose up` won’t rerun them—use `docker compose restart backend` to trigger them again. If tests fail, the backend won’t start.
 
 ## Best beginner reading order
 
