@@ -1,6 +1,11 @@
-import { NavLink } from "react-router-dom";
+import { NavLink, useNavigate } from "react-router-dom";
+
+import { useAuth } from "../../features/auth/authContext";
 
 export function Sidebar() {
+  const navigate = useNavigate();
+  const { accessToken, signOut } = useAuth();
+
   return (
     <aside className="w-64 shrink-0 border-r border-slate-200 bg-white p-5">
       <h2 className="mb-8 text-lg font-bold text-slate-900">
@@ -21,6 +26,31 @@ export function Sidebar() {
         >
           Dashboard
         </NavLink>
+        {accessToken ? (
+          <button
+            className="block w-full rounded-lg px-3 py-2 text-left text-sm text-slate-600 hover:bg-slate-50"
+            onClick={() => {
+              signOut();
+              navigate("/login", { replace: true });
+            }}
+            type="button"
+          >
+            Sign Out
+          </button>
+        ) : (
+          <NavLink
+            to="/login"
+            className={({ isActive }) =>
+              `block rounded-lg px-3 py-2 text-sm ${
+                isActive
+                  ? "bg-blue-50 font-semibold text-blue-700"
+                  : "text-slate-600 hover:bg-slate-50"
+              }`
+            }
+          >
+            Sign In
+          </NavLink>
+        )}
       </nav>
     </aside>
   );

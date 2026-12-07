@@ -28,6 +28,9 @@ The project is at **Day 1/application foundation** stage. The AI agent and resea
 - `frontend/src/app/router.tsx` — maps the root route to the application layout and dashboard.
 - `frontend/src/components/layout/` — shared application shell: header, sidebar, and nested route outlet.
 - `frontend/src/components/ui/` — reusable UI primitives such as cards and status badges.
+- `frontend/src/features/auth/` — login and registration pages plus authentication API calls.
+- `frontend/src/features/auth/authContext.ts` — in-memory access-token context shared by login and the app layout.
+- `frontend/src/features/auth/authService.ts` — login, registration, and authenticated profile requests.
 - `frontend/src/features/dashboard/` — dashboard page and system-health presentation.
 - `frontend/src/hooks/useSystemHealth.ts` — loads and tracks backend and database health state.
 - `frontend/src/services/api/` — shared API client and health endpoint functions.
@@ -56,26 +59,27 @@ Generated dependencies such as `node_modules/`, `dist/`, virtual environments, a
 1. `frontend/index.html` provides the `<div id="root">`.
 2. `frontend/src/main.tsx` imports global styles and mounts `app/App.tsx` inside React's `StrictMode`.
 3. `app/App.tsx` renders the router from `app/router.tsx`.
-4. The `/` route renders `AppLayout`, which provides the shared sidebar and header around its nested route.
-5. The index route renders `DashboardPage`, which includes the `SystemHealth` feature component.
-6. `SystemHealth` uses `useSystemHealth()` to load application and database status in parallel.
-7. `services/api/health.ts` calls `apiGet()` from the shared API client for `/health` and `/health/database`.
-8. The API client uses `VITE_API_BASE_URL`, falling back to `http://localhost:8000`, and rejects non-success HTTP responses.
-9. The health hook tracks loading, results, and errors; a failure of either request displays an error. Successful results are rendered as status badges.
+4. The `/` route renders `AppLayout` and the dashboard; `/login` and `/register` render their standalone auth pages.
+5. `DashboardPage` includes `SystemHealth`, which uses `useSystemHealth()` to load application and database status in parallel.
+6. `services/api/health.ts` calls `apiGet()` for `/health` and `/health/database`.
+7. The API client uses `VITE_API_BASE_URL`, falling back to `http://localhost:8000`, and rejects non-success HTTP responses.
+8. The health hook tracks loading, results, and errors; successful results are rendered as status badges.
+
+The login page calls `login(email, password)`, calls `getCurrentUser()` for `/users/me` with `Authorization: Bearer <token>`, and then places the token in the in-memory `AuthProvider` state before redirecting to the dashboard. The sidebar shows Sign Out while a token is present; signing out clears it and returns to the login page. Tokens are not written to `localStorage`; reloading the page clears the in-memory state. The registration page calls `register(email, password)` and links back to sign-in.
 
 ```text
 index.html
   -> main.tsx
   -> app/App.tsx
   -> app/router.tsx
-  -> AppLayout (Sidebar + Header + Outlet)
-  -> DashboardPage
-  -> SystemHealth
-  -> useSystemHealth
-  -> services/api/health.ts
-  -> services/api/client.ts
-  -> GET /health + GET /health/database
-  -> health state and status badges
+      -> / -> AppLayout -> DashboardPage -> SystemHealth
+          -> useSystemHealth -> services/api/health.ts
+          -> GET /health + GET /health/database
+          -> health state and status badges
+      -> /login -> LoginPage -> login(email, password)
+          -> access token in component state
+          -> GET /users/me with Bearer token
+      -> /register -> RegisterPage -> POST /auth/register
 ```
 
 `package.json` provides:
@@ -98,11 +102,14 @@ The frontend uses React Router for page routing and Tailwind CSS 4 through the V
 
 `backend/app/routes.py` exposes:
 
-| Method | Path      | Purpose                         |
-| ------ | --------- | ------------------------------- |
-| `GET` | `/` | Returns a welcome message and running status |
-| `GET` | `/health` | Returns basic backend health |
-| `GET` | `/health/database` | Opens a database session and runs the database health service |
+| Method | Path               | Purpose                                                       |
+| ------ | ------------------ | ------------------------------------------------------------- |
+| `GET`  | `/`                | Returns a welcome message and running status                  |
+| `GET`  | `/health`          | Returns basic backend health                                  |
+| `GET`  | `/health/database` | Opens a database session and runs the database health service |
+| `POST` | `/auth/register`   | Creates a user account                                        |
+| `POST` | `/auth/login`      | Authenticates credentials and returns a JWT access token      |
+| `GET`  | `/users/me`        | Returns the authenticated user's profile                      |
 
 The basic health endpoint returns:
 
@@ -123,15 +130,17 @@ FastAPI documentation is available at `http://localhost:8000/docs`.
 Docker Compose reads `.env` for database credentials and URLs.
 
 1. PostgreSQL starts and runs its readiness health check.
-2. The backend waits for PostgreSQL, then starts Uvicorn on port `8000`.
+2. The backend waits for PostgreSQL, applies `alembic upgrade head`, then starts Uvicorn on port `8000`.
 3. The frontend installs its dependencies and starts Vite on port `5173`.
-4. The browser loads the React application, router, shared layout, and dashboard.
-5. `useSystemHealth()` requests `/health` and `/health/database` in parallel through the API client.
+4. The browser loads the React application and router; the user can open the dashboard, login, or registration route.
+5. The dashboard's `useSystemHealth()` requests `/health` and `/health/database` in parallel through the API client.
 6. `main.py` configures FastAPI and forwards requests to `routes.py`.
 7. `/health/database` asks FastAPI's `SessionDep` dependency for a database session.
 8. `dependencies.py` calls `get_session()` from `database.py`.
 9. `health_service.py` executes `SELECT 1` through that session.
 10. JSON status travels back through the API client and health hook to update the dashboard badges.
+11. On `/login`, the frontend posts credentials to `/auth/login`, keeps the returned token in component memory, and requests `/users/me` with a Bearer authorization header.
+12. On `/register`, the frontend posts account details to `/auth/register`.
 
 ```text
 index.html
@@ -154,6 +163,10 @@ index.html
        -> JSON database status
   -> React state
   -> rendered UI
+
+/login -> authService.login -> POST /auth/login -> access token in component state
+       -> authService.getCurrentUser -> GET /users/me (Bearer token) -> profile
+/register -> authService.register -> POST /auth/register
 ```
 
 ## Configuration
@@ -169,6 +182,9 @@ Copy `.env.example` to `.env`, then configure:
 - `APP_VERSION`
 - `ENVIRONMENT`
 - `FRONTEND_URL`
+- `JWT_SECRET_KEY`
+- `JWT_ALGORITHM`
+- `ACCESS_TOKEN_EXPIRE_MINUTES`
 
 Inside Docker, the backend uses host `db`. In the browser, the frontend uses `localhost:8000`.
 
@@ -185,6 +201,10 @@ Run everything with:
 
 ```bash
 docker compose up --build
+# This removes containers but preserves the PostgreSQL data volume.
+docker compose down
+# WARNING: -v also deletes PostgreSQL data, including registered accounts.
+docker compose down -v
 ```
 
 Useful Commands:
@@ -195,7 +215,19 @@ docker compose logs -f backend
 git add .
 git commit -m "refactor: establish structured backend architecture"
 git push
+
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+
+cd backend
+python -m pip install -r requirements.txt
+python -m alembic init migrations
+python -m alembic revision --autogenerate -m "create users table"
+python -m alembic upgrade head
+
+docker compose up --build -d
 ```
+
+The backend container automatically applies pending Alembic migrations before starting Uvicorn. If a volume reset removed the database schema, recreate the backend with `docker compose up --build -d backend`; registered accounts must be created again after the reset.
 
 ## Best beginner reading order
 
@@ -208,13 +240,15 @@ git push
 7. `frontend/src/features/dashboard/DashboardPage.tsx`
 8. `frontend/src/features/dashboard/components/SystemHealth.tsx`
 9. `frontend/src/hooks/useSystemHealth.ts`
-10. `frontend/src/services/api/client.ts` and `health.ts`
-11. `backend/app/main.py`
-12. `backend/app/config.py`
-13. `backend/app/routes.py`
-14. `backend/app/dependencies.py`
-15. `backend/app/database.py`
-16. `backend/app/services/health_service.py`
+10. `frontend/src/features/auth/LoginPage.tsx` and `RegisterPage.tsx`
+11. `frontend/src/features/auth/authService.ts`
+12. `frontend/src/services/api/client.ts` and `health.ts`
+13. `backend/app/main.py`
+14. `backend/app/config.py`
+15. `backend/app/routes.py`
+16. `backend/app/dependencies.py`
+17. `backend/app/database.py`
+18. `backend/app/services/health_service.py`
 
 ## How to maintain this guide
 
