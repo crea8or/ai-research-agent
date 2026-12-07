@@ -6,7 +6,7 @@ Keep this file updated whenever a folder, service, endpoint, data model, externa
 
 ## What this project is
 
-A small full-stack **AI Research & Execution Agent** currently providing only its application foundation.
+A small full-stack **AI Research & Execution Agent** with application health checks and basic user registration and JWT authentication.
 
 ```text
 Browser
@@ -18,7 +18,7 @@ FastAPI backend
 PostgreSQL
 ```
 
-The project is at **Day 1/application foundation** stage. The AI agent and research/execution features are not implemented yet.
+The project is at the application-foundation stage. User authentication is implemented; the AI research and execution features are not implemented yet.
 
 ## Folder structure
 
@@ -41,13 +41,19 @@ The project is at **Day 1/application foundation** stage. The AI agent and resea
 - `backend/app/main.py` — application entrypoint; loads settings, logging, CORS, exception handling, and routes.
 - `backend/app/config.py` — typed application settings loaded from `.env` using Pydantic.
 - `backend/app/database.py` — creates the SQLModel engine and database session generator.
-- `backend/app/dependencies.py` — defines the reusable FastAPI `SessionDep` database dependency.
+- `backend/app/dependencies.py` — defines the reusable database session dependency and authenticated-user dependency.
 - `backend/app/routes.py` — HTTP endpoint definitions.
+- `backend/app/models/user.py` — SQLModel user table with a unique email column.
+- `backend/app/schemas/auth.py` — Pydantic request and response schemas for registration and login.
+- `backend/app/security/auth.py` — password hashing/verification and JWT creation/decoding.
+- `backend/app/services/auth_service.py` — user registration and credential authentication logic.
 - `backend/app/services/health_service.py` — database health-check business logic.
 - `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
 - `backend/app/logging_config.py` — application logging configuration.
 - `backend/app/services/` — service-layer code shared with or reused by routes.
 - `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, and dotenv dependencies.
+- `backend/alembic.ini` and `backend/migrations/` — Alembic configuration, migration environment, and schema revisions.
+- `backend/Dockerfile` — includes the Alembic files and applies pending migrations before starting Uvicorn.
 - `docker-compose.yml` — starts the frontend, backend, and database.
 - `.env.example` — environment/configuration template.
 - `README.md` — setup summary and service URLs.
@@ -58,14 +64,14 @@ Generated dependencies such as `node_modules/`, `dist/`, virtual environments, a
 
 1. `frontend/index.html` provides the `<div id="root">`.
 2. `frontend/src/main.tsx` imports global styles and mounts `app/App.tsx` inside React's `StrictMode`.
-3. `app/App.tsx` renders the router from `app/router.tsx`.
+3. `app/App.tsx` holds the access token in React state and provides it to routes through `AuthContext`.
 4. The `/` route renders `AppLayout` and the dashboard; `/login` and `/register` render their standalone auth pages.
 5. `DashboardPage` includes `SystemHealth`, which uses `useSystemHealth()` to load application and database status in parallel.
 6. `services/api/health.ts` calls `apiGet()` for `/health` and `/health/database`.
 7. The API client uses `VITE_API_BASE_URL`, falling back to `http://localhost:8000`, and rejects non-success HTTP responses.
 8. The health hook tracks loading, results, and errors; successful results are rendered as status badges.
 
-The login page calls `login(email, password)`, calls `getCurrentUser()` for `/users/me` with `Authorization: Bearer <token>`, and then places the token in the in-memory `AuthProvider` state before redirecting to the dashboard. The sidebar shows Sign Out while a token is present; signing out clears it and returns to the login page. Tokens are not written to `localStorage`; reloading the page clears the in-memory state. The registration page calls `register(email, password)` and links back to sign-in.
+The login page calls `login(email, password)`, calls `getCurrentUser()` for `/users/me` with `Authorization: Bearer <token>`, then stores the token in the in-memory context and redirects to the dashboard. The sidebar shows Sign Out while a token is present; signing out clears it and returns to the login page. Tokens are not written to `localStorage`; reloading the page clears the in-memory state. The registration page calls `register(email, password)` and links back to sign-in.
 
 ```text
 index.html
@@ -77,8 +83,9 @@ index.html
           -> GET /health + GET /health/database
           -> health state and status badges
       -> /login -> LoginPage -> login(email, password)
-          -> access token in component state
           -> GET /users/me with Bearer token
+          -> access token in AuthContext -> dashboard
+          -> Sign Out clears token -> /login
       -> /register -> RegisterPage -> POST /auth/register
 ```
 
@@ -95,7 +102,7 @@ The frontend uses React Router for page routing and Tailwind CSS 4 through the V
 `backend/app/main.py` loads typed settings through `get_settings()` and creates the FastAPI application.
 
 - Application name, description, and version come from `config.py`.
-- CORS is restricted using `FRONTEND_URL`.
+- CORS is restricted using `FRONTEND_URL` and allows `GET` and `POST` requests.
 - Logging is configured before routes run.
 - Unhandled exceptions use `handle_unexpected_exception`.
 - `routes.py` is registered as the application router.
@@ -123,6 +130,10 @@ The route passes that session to `check_database_connection()` in `services/heal
 
 `database.py` creates the SQLAlchemy/SQLModel engine from the typed `DATABASE_URL` setting. `pool_pre_ping=True` verifies database connections before reuse.
 
+Registration requests are validated by `schemas/auth.py`; passwords must be 12–128 characters. `auth_service.py` checks for an existing email, hashes the password, and creates the user. The `users` table's unique email constraint remains the database-level guard against duplicates.
+
+Login verifies the submitted password against its stored hash and returns a JWT with the user's ID as its subject and a configured expiration. `get_current_user()` in `dependencies.py` reads the Bearer token, validates it, and loads the active user. Missing, invalid, or inactive-user credentials receive `401 Unauthorized`.
+
 FastAPI documentation is available at `http://localhost:8000/docs`.
 
 ## Communication and startup
@@ -139,7 +150,7 @@ Docker Compose reads `.env` for database credentials and URLs.
 8. `dependencies.py` calls `get_session()` from `database.py`.
 9. `health_service.py` executes `SELECT 1` through that session.
 10. JSON status travels back through the API client and health hook to update the dashboard badges.
-11. On `/login`, the frontend posts credentials to `/auth/login`, keeps the returned token in component memory, and requests `/users/me` with a Bearer authorization header.
+11. On `/login`, the frontend posts credentials to `/auth/login`, requests `/users/me` with a Bearer authorization header, then keeps the token in `AuthContext` memory and redirects to the dashboard.
 12. On `/register`, the frontend posts account details to `/auth/register`.
 
 ```text
@@ -164,8 +175,9 @@ index.html
   -> React state
   -> rendered UI
 
-/login -> authService.login -> POST /auth/login -> access token in component state
+/login -> authService.login -> POST /auth/login -> access token
        -> authService.getCurrentUser -> GET /users/me (Bearer token) -> profile
+       -> AuthContext in App memory -> dashboard -> Sign Out clears token
 /register -> authService.register -> POST /auth/register
 ```
 
@@ -220,8 +232,7 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 cd backend
 python -m pip install -r requirements.txt
-python -m alembic init migrations
-python -m alembic revision --autogenerate -m "create users table"
+python -m alembic revision --autogenerate -m "describe schema change"
 python -m alembic upgrade head
 
 docker compose up --build -d
@@ -246,9 +257,14 @@ The backend container automatically applies pending Alembic migrations before st
 13. `backend/app/main.py`
 14. `backend/app/config.py`
 15. `backend/app/routes.py`
-16. `backend/app/dependencies.py`
-17. `backend/app/database.py`
-18. `backend/app/services/health_service.py`
+16. `backend/app/schemas/auth.py`
+17. `backend/app/models/user.py`
+18. `backend/app/security/auth.py`
+19. `backend/app/services/auth_service.py`
+20. `backend/app/dependencies.py`
+21. `backend/app/database.py`
+22. `backend/migrations/versions/`
+23. `backend/app/services/health_service.py`
 
 ## How to maintain this guide
 
