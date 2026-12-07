@@ -241,6 +241,9 @@ docker compose exec backend python -m pytest -m unit
 docker compose exec backend python -m pytest -m integration
 docker compose exec backend python -m pytest --cov=app --cov-report=term-missing
 
+git checkout -b test-branch-protection
+git push -u origin test-branch-protection
+
 git add .
 git commit -m "refactor: establish structured backend architecture"
 git push

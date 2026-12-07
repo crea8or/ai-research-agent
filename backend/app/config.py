@@ -6,7 +6,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     app_name: str = "AI Research Agent API"
-    description: str = "An AI research agent that can perform various tasks."
+    description: str = "An AI research agent that can perform various tasks"
     app_version: str = "0.1.0"
     environment: str = "development"
 
