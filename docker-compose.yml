@@ -35,6 +35,7 @@ services:
     restart: unless-stopped
     environment:
       - VITE_API_BASE_URL=http://localhost:8000
+    command: sh -c "npm install --include=dev && exec node ./node_modules/vite/bin/vite.js --host 0.0.0.0"
     ports:
       - "5173:5173"
     volumes:
