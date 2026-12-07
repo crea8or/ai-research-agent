@@ -52,9 +52,15 @@ The project is at the application-foundation stage. User authentication is imple
 - `backend/app/logging_config.py` — application logging configuration.
 - `backend/app/services/` — service-layer code shared with or reused by routes.
 - `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, and dotenv dependencies.
+- `backend/tests/conftest.py` — shared pytest fixtures, including an SQLite test database and FastAPI dependency overrides.
+- `backend/tests/unit/` — unit tests for authentication services and security helpers.
+- `backend/tests/integration/` — API tests for authentication and health endpoints.
+- `backend/pytest.ini` — pytest discovery options and `unit`/`integration` markers.
+- `backend/docker-entrypoint.sh` — applies migrations, runs the configured test suite and optional coverage, then starts Uvicorn.
+- `backend/requirements.txt` also includes pytest, pytest-cov, and httpx for backend tests.
 - `backend/alembic.ini` and `backend/migrations/` — Alembic configuration, migration environment, and schema revisions.
-- `backend/Dockerfile` — includes the Alembic files and applies pending migrations before starting Uvicorn.
-- `docker-compose.yml` — starts the frontend, backend, and database.
+- `backend/Dockerfile` — includes the Alembic files and applies pending migrations before starting Uvicorn. It also packages tests and invokes the startup entrypoint, which runs selected tests and optional coverage before Uvicorn.
+- `docker-compose.yml` — starts the frontend, backend, and database. The backend service also receives test and coverage options.
 - `.env.example` — environment/configuration template.
 - `README.md` — setup summary and service URLs.
 
@@ -141,7 +147,7 @@ FastAPI documentation is available at `http://localhost:8000/docs`.
 Docker Compose reads `.env` for database credentials and URLs.
 
 1. PostgreSQL starts and runs its readiness health check.
-2. The backend waits for PostgreSQL, applies `alembic upgrade head`, then starts Uvicorn on port `8000`.
+2. The backend waits for PostgreSQL, applies `alembic upgrade head`, then starts Uvicorn on port `8000` after the backend startup tests described below.
 3. The frontend installs its dependencies and starts Vite on port `5173`.
 4. The browser loads the React application and router; the user can open the dashboard, login, or registration route.
 5. The dashboard's `useSystemHealth()` requests `/health` and `/health/database` in parallel through the API client.
@@ -152,6 +158,8 @@ Docker Compose reads `.env` for database credentials and URLs.
 10. JSON status travels back through the API client and health hook to update the dashboard badges.
 11. On `/login`, the frontend posts credentials to `/auth/login`, requests `/users/me` with a Bearer authorization header, then keeps the token in `AuthContext` memory and redirects to the dashboard.
 12. On `/register`, the frontend posts account details to `/auth/register`.
+
+Before Uvicorn starts, the backend entrypoint runs the test suite selected by `TEST_MODE`. When `RUN_COVERAGE=true`, it prints a coverage report. Failed tests prevent Uvicorn from starting.
 
 ```text
 index.html
@@ -197,6 +205,8 @@ Copy `.env.example` to `.env`, then configure:
 - `JWT_SECRET_KEY`
 - `JWT_ALGORITHM`
 - `ACCESS_TOKEN_EXPIRE_MINUTES`
+- `TEST_MODE` — backend startup test selection: `all` (default), `unit`, `integration`, or `none`.
+- `RUN_COVERAGE` — prints startup coverage when `true` (default); set to `false` to run tests without coverage.
 
 Inside Docker, the backend uses host `db`. In the browser, the frontend uses `localhost:8000`.
 
@@ -223,6 +233,13 @@ Useful Commands:
 
 ```bash
 docker compose logs -f backend
+docker compose restart backend
+
+# Run tests manually in the running backend container
+docker compose exec backend python -m pytest
+docker compose exec backend python -m pytest -m unit
+docker compose exec backend python -m pytest -m integration
+docker compose exec backend python -m pytest --cov=app --cov-report=term-missing
 
 git add .
 git commit -m "refactor: establish structured backend architecture"
@@ -246,11 +263,13 @@ TEST_MODE=all
 RUN_COVERAGE=true
 ```
 
-Set `TEST_MODE` to `unit` or `integration` to run only that suite, or to `none` to skip tests. Set `RUN_COVERAGE=false` to run the selected tests without a coverage report. These settings take effect when the backend container is recreated with `docker compose up --build -d backend`.
+Set `TEST_MODE` to `unit` or `integration` to run only that suite, or to `none` to skip tests. Set `RUN_COVERAGE=false` to run the selected tests without a coverage report. With `TEST_MODE=none`, coverage is skipped as well. These settings take effect when the backend container is recreated with `docker compose up --build -d backend`.
 
 If a volume reset removed the database schema, recreate the backend with `docker compose up --build -d backend`; registered accounts must be created again after the reset.
 
 Apply settings with `docker compose up -d backend`. The checks run whenever the backend container starts; if it’s already running, `docker compose up` won’t rerun them—use `docker compose restart backend` to trigger them again. If tests fail, the backend won’t start.
+
+For `.env`-only changes, `docker compose up -d backend` recreates the backend with the updated values; use `--build` when the Dockerfile or startup script changes. A plain `docker compose up` does not rerun startup checks if the backend container is already running.
 
 ## Best beginner reading order
 
