@@ -34,12 +34,10 @@ def get_current_user(
     try:
         payload = decode_access_token(credentials.credentials)
         user_id = int(payload["sub"])
-    except (InvalidTokenError, ValueError, TypeError):
+    except InvalidTokenError, ValueError, TypeError:
         raise unauthorized
 
-    user = session.exec(
-        select(User).where(User.id == user_id)
-    ).first()
+    user = session.exec(select(User).where(User.id == user_id)).first()
 
     if user is None or not user.is_active:
         raise unauthorized

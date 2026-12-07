@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import Column, DateTime, String
 from sqlmodel import Field, SQLModel
@@ -23,9 +23,9 @@ class User(SQLModel, table=True):
     is_active: bool = Field(default=True)
 
     created_at: datetime = Field(
-    default_factory=lambda: datetime.now(timezone.utc),
-    sa_column=Column(
-        DateTime(timezone=True),
-        nullable=False,
-    ),
-)
+        default_factory=lambda: datetime.now(UTC),
+        sa_column=Column(
+            DateTime(timezone=True),
+            nullable=False,
+        ),
+    )

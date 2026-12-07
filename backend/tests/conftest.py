@@ -1,18 +1,21 @@
+import os
+
 import pytest
-
 from fastapi.testclient import TestClient
-from sqlmodel import SQLModel, Session, create_engine
 from sqlalchemy.pool import StaticPool
+from sqlmodel import Session, SQLModel, create_engine
 
-from app.database import get_session
-from app.main import app
 
-# Import models so SQLModel registers their tables.
-from app.models.user import User
+def pytest_configure():
+    os.environ["DATABASE_URL"] = "sqlite://"
+    os.environ["JWT_SECRET_KEY"] = "pytest-only-secret-key-with-at-least-32-bytes"
 
 
 @pytest.fixture
 def test_engine():
+    # Import the model so SQLModel registers its table.
+    from app.models.user import User  # noqa: F401
+
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},
@@ -29,6 +32,9 @@ def test_engine():
 
 @pytest.fixture
 def client(test_engine):
+    from app.database import get_session
+    from app.main import app
+
     def override_get_session():
         with Session(test_engine) as session:
             yield session

@@ -13,3 +13,5 @@ email-validator
 pytest
 pytest-cov
 httpx
+
+ruff

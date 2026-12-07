@@ -13,9 +13,7 @@ def register_user(
     session: Session,
     data: UserRegister,
 ) -> User:
-    existing_user = session.exec(
-        select(User).where(User.email == data.email)
-    ).first()
+    existing_user = session.exec(select(User).where(User.email == data.email)).first()
 
     if existing_user:
         raise ValueError("Email already registered")
@@ -37,9 +35,7 @@ def authenticate_user(
     email: str,
     password: str,
 ) -> str | None:
-    user = session.exec(
-        select(User).where(User.email == email)
-    ).first()
+    user = session.exec(select(User).where(User.email == email)).first()
 
     if not user or not verify_password(
         password,

@@ -1,6 +1,5 @@
 import pytest
 
-
 USER = {
     "email": "test@example.com",
     "password": "StrongPassword123!",
@@ -65,9 +64,7 @@ def test_protected_endpoint_with_valid_token(client):
 
     response = client.get(
         "/users/me",
-        headers={
-            "Authorization": f"Bearer {token}"
-        },
+        headers={"Authorization": f"Bearer {token}"},
     )
 
     assert response.status_code == 200

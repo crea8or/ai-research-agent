@@ -1,7 +1,7 @@
 import pytest
 
 from app.schemas.auth import UserRegister
-from app.services.auth_service import register_user, authenticate_user
+from app.services.auth_service import authenticate_user, register_user
 
 
 @pytest.mark.unit

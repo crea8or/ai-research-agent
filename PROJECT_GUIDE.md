@@ -252,6 +252,17 @@ python -m pip install -r requirements.txt
 python -m alembic revision --autogenerate -m "describe schema change"
 python -m alembic upgrade head
 
+cd backend
+python -m ruff check app tests
+python -m ruff format --check app tests
+python -m ruff check app tests --fix
+python -m ruff format app tests
+
+cd frontend
+npm run lint
+npm run build
+
+
 docker compose up --build -d
 
 ```
