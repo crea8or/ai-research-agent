@@ -1,4 +1,4 @@
-from sqlmodel import Session, select
+from sqlmodel import Session
 
 from app.models.user import User
 from app.repositories import user_repository
