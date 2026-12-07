@@ -1,4 +1,5 @@
 from functools import lru_cache
+from SQLAlchemy import create_engine
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
