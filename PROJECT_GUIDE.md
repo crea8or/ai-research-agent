@@ -47,6 +47,8 @@ The project is at the application-foundation stage. User authentication is imple
 - `backend/app/schemas/auth.py` — Pydantic request and response schemas for registration and login.
 - `backend/app/security/auth.py` — password hashing/verification and JWT creation/decoding.
 - `backend/app/services/auth_service.py` — user registration and credential authentication logic.
+- `backend/app/repositories/` — database access operations used by backend services.
+- `backend/app/repositories/user_repository.py` — user lookup by email or ID and user creation; it flushes changes but leaves transaction control to the service.
 - `backend/app/services/health_service.py` — database health-check business logic.
 - `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
 - `backend/app/logging_config.py` — application logging configuration.
@@ -138,9 +140,20 @@ The route passes that session to `check_database_connection()` in `services/heal
 
 `database.py` creates the SQLAlchemy/SQLModel engine from the typed `DATABASE_URL` setting. `pool_pre_ping=True` verifies database connections before reuse.
 
-Registration requests are validated by `schemas/auth.py`; passwords must be 12–128 characters. `auth_service.py` checks for an existing email, hashes the password, and creates the user. The `users` table's unique email constraint remains the database-level guard against duplicates.
+Registration requests are validated by `schemas/auth.py`; passwords must be 12–128 characters. `auth_service.py` checks for an existing email through `user_repository.py`, hashes the password, and asks the repository to add and flush the user. The service owns the transaction: it commits on success and rolls back before re-raising a persistence error. The `users` table's unique email constraint remains the database-level guard against duplicates.
 
-Login verifies the submitted password against its stored hash and returns a JWT with the user's ID as its subject and a configured expiration. `get_current_user()` in `dependencies.py` reads the Bearer token, validates it, and loads the active user. Missing, invalid, or inactive-user credentials receive `401 Unauthorized`.
+Login looks up the user through `user_repository.py`, verifies the submitted password against its stored hash, and returns a JWT with the user's ID as its subject and a configured expiration. `get_current_user()` in `dependencies.py` reads the Bearer token, validates it, and loads the active user. Missing, invalid, or inactive-user credentials receive `401 Unauthorized`.
+
+```text
+/auth/register -> auth_service.register_user
+                -> user_repository.get_by_email
+                -> hash password -> user_repository.create (add + flush)
+                -> service commits, or rolls back and re-raises on error
+
+/auth/login    -> auth_service.authenticate_user
+                -> user_repository.get_by_email
+                -> verify password -> create access token
+```
 
 FastAPI documentation is available at `http://localhost:8000/docs`.
 
