@@ -51,7 +51,8 @@ The project is at the application-foundation stage. User authentication is imple
 - `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
 - `backend/app/logging_config.py` — application logging configuration.
 - `backend/app/services/` — service-layer code shared with or reused by routes.
-- `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, and dotenv dependencies.
+- `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, dotenv, Ruff, and test dependencies.
+- `backend/pyproject.toml` — Ruff line length, Python target version, and lint rules.
 - `backend/tests/conftest.py` — shared pytest fixtures, including an SQLite test database and FastAPI dependency overrides.
 - `backend/tests/unit/` — unit tests for authentication services and security helpers.
 - `backend/tests/integration/` — API tests for authentication and health endpoints.
@@ -61,6 +62,7 @@ The project is at the application-foundation stage. User authentication is imple
 - `backend/alembic.ini` and `backend/migrations/` — Alembic configuration, migration environment, and schema revisions.
 - `backend/Dockerfile` — includes the Alembic files and applies pending migrations before starting Uvicorn. It also packages tests and invokes the startup entrypoint, which runs selected tests and optional coverage before Uvicorn.
 - `docker-compose.yml` — starts the frontend, backend, and database. The backend service also receives test and coverage options.
+- `.github/workflows/ci.yml` — GitHub Actions workflow for backend lint/tests and frontend lint/build checks.
 - `.env.example` — environment/configuration template.
 - `README.md` — setup summary and service URLs.
 
@@ -189,6 +191,16 @@ index.html
 /register -> authService.register -> POST /auth/register
 ```
 
+## Continuous integration
+
+The `.github/workflows/ci.yml` workflow runs on pushes to `main` and pull requests targeting `main`.
+
+- **Backend checks** use Python 3.15, install `backend/requirements.txt`, run `ruff check app tests` and `ruff format --check app tests`, then run `pytest`.
+- **Frontend checks** use Node.js 26, install dependencies with `npm ci`, then run `npm run lint` and `npm run build`.
+- The workflow uses `actions/checkout@v5`, `actions/setup-python@v6`, and `actions/setup-node@v5`, which use Node.js 24.
+
+Pushing a feature branch by itself does not match the workflow's push filter; opening a pull request targeting `main` runs the checks. The workflow runs checks but does not enforce branch protection by itself. To require successful checks before merging, configure a GitHub branch protection rule or ruleset requiring the **Backend checks** and **Frontend checks** status checks.
+
 ## Configuration
 
 Copy `.env.example` to `.env`, then configure:
@@ -231,43 +243,82 @@ docker compose down -v
 
 Useful Commands:
 
+**Docker services**
+
 ```bash
+docker compose up --build -d
 docker compose logs -f backend
 docker compose restart backend
+```
 
-# Run tests manually in the running backend container
+**Backend tests in Docker**
+
+```bash
 docker compose exec backend python -m pytest
 docker compose exec backend python -m pytest -m unit
 docker compose exec backend python -m pytest -m integration
 docker compose exec backend python -m pytest --cov=app --cov-report=term-missing
+```
 
-git checkout -b test-branch-protection
-git push -u origin test-branch-protection
+**Backend tests (local)**
 
-git add .
-git commit -m "refactor: establish structured backend architecture"
-git push
+```bash
+cd backend
+python -m pytest
+```
 
-python -c "import secrets; print(secrets.token_urlsafe(48))"
+The test setup supplies test-only settings and uses SQLite, so local test runs do not require your application's `DATABASE_URL`.
 
+**Backend setup and migrations (local)**
+
+```bash
 cd backend
 python -m pip install -r requirements.txt
 python -m alembic revision --autogenerate -m "describe schema change"
 python -m alembic upgrade head
+```
 
+**Backend lint and formatting (local)**
+
+```bash
 cd backend
 python -m ruff check app tests
 python -m ruff format --check app tests
 python -m ruff check app tests --fix
 python -m ruff format app tests
+```
 
+**Frontend checks (local)**
+
+```bash
 cd frontend
 npm run lint
 npm run build
+```
 
+**Git branch and sync**
 
-docker compose up --build -d
+```bash
+git checkout -b test-branch-protection
+git push -u origin test-branch-protection
 
+git checkout main
+git pull origin main
+git pull
+```
+
+**Git commit and push**
+
+```bash
+git add .
+git commit -m "refactor: establish structured backend architecture"
+git push
+```
+
+**Generate a JWT secret**
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
 The backend container automatically applies pending Alembic migrations, runs tests with coverage, then starts Uvicorn. Configure these startup checks in `.env`:
