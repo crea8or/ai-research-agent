@@ -1,6 +1,7 @@
 from sqlmodel import Session, select
 
 from app.models.user import User
+from app.repositories import user_repository
 from app.schemas.auth import UserRegister
 from app.security.auth import (
     create_access_token,
@@ -13,7 +14,7 @@ def register_user(
     session: Session,
     data: UserRegister,
 ) -> User:
-    existing_user = session.exec(select(User).where(User.email == data.email)).first()
+    existing_user = user_repository.get_by_email(session, str(data.email))
 
     if existing_user:
         raise ValueError("Email already registered")
@@ -23,11 +24,14 @@ def register_user(
         hashed_password=hash_password(data.password),
     )
 
-    session.add(user)
-    session.commit()
-    session.refresh(user)
-
-    return user
+    try:
+        user_repository.create(session, user)
+        session.commit()
+        session.refresh(user)
+        return user
+    except Exception:
+        session.rollback()
+        raise
 
 
 def authenticate_user(
@@ -35,15 +39,12 @@ def authenticate_user(
     email: str,
     password: str,
 ) -> str | None:
-    user = session.exec(select(User).where(User.email == email)).first()
+    user = user_repository.get_by_email(session, email)
 
-    if not user or not verify_password(
-        password,
-        user.hashed_password,
-    ):
+    if not user or not user.is_active:
         return None
 
-    if not user.is_active:
+    if not verify_password(password, user.hashed_password):
         return None
 
     return create_access_token(str(user.id))

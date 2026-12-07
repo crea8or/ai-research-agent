@@ -195,7 +195,7 @@ index.html
 
 The `.github/workflows/ci.yml` workflow runs on pushes to `main` and pull requests targeting `main`.
 
-- **Backend checks** use Python 3.15, install `backend/requirements.txt`, run `ruff check app tests` and `ruff format --check app tests`, then run `pytest`.
+- **Backend checks** use Python 3.15, install `backend/requirements.txt`, apply migrations to a temporary SQLite database and run `alembic check`, run `ruff check app tests` and `ruff format --check app tests`, then run `pytest`.
 - **Frontend checks** use Node.js 26, install dependencies with `npm ci`, then run `npm run lint` and `npm run build`.
 - The workflow uses `actions/checkout@v5`, `actions/setup-python@v6`, and `actions/setup-node@v5`, which use Node.js 24.
 
@@ -274,9 +274,53 @@ The test setup supplies test-only settings and uses SQLite, so local test runs d
 ```bash
 cd backend
 python -m pip install -r requirements.txt
+
+# View available migration revisions (does not connect to the database)
+python -m alembic history
+
+# Check which revision is applied to the configured database
+python -m alembic current
+
+# Check for model changes that do not have a migration yet
+python -m alembic check
+
+# Only after changing a database model
 python -m alembic revision --autogenerate -m "describe schema change"
+# Review the generated file in migrations/versions/ before applying it
 python -m alembic upgrade head
 ```
+
+For local Alembic commands, configure the backend settings and point `DATABASE_URL` at your development database. The Compose hostname `db` is only resolvable inside the Docker network; from the host, use the database's `localhost` port.
+
+**Backend migrations in Docker**
+
+```bash
+# Generate a revision only after changing a database model
+docker compose exec backend python -m alembic revision --autogenerate -m "describe schema change"
+
+# Review the generated file under backend/migrations/versions/ before applying
+docker compose exec backend python -m alembic history
+docker compose exec backend python -m alembic current
+docker compose exec backend python -m alembic check
+
+# Apply immediately to the Compose database, if needed
+docker compose exec backend python -m alembic upgrade head
+```
+
+The backend entrypoint already runs `alembic upgrade head` at startup. You do not need to run every Alembic command each time you start Docker: generate and review a migration only when a model changes; `history` and `current` are checks you can run when needed. Startup applies only revisions not yet recorded in the database. If the backend is already running when you add a migration, run `upgrade head` manually or restart the backend to apply it.
+
+The GitHub Actions backend job also runs `alembic check` against a temporary SQLite database after applying committed migrations. This fails CI if model metadata has changes not represented by a migration; it does not generate migrations automatically. Create and review the migration locally, then push it with the model change.
+
+**PostgreSQL verification (manual):**
+
+```bash
+docker compose exec backend alembic upgrade head
+docker compose exec backend alembic current
+```
+
+These commands reported revision `c4fc3b1b222e (head)` when last checked. Duplicate-email rejection and transaction rollback were also verified against PostgreSQL using temporary records, which were cleaned up. A dedicated PostgreSQL integration-test job is not yet part of CI.
+
+**Migration safety:** Never edit a migration that has already been applied in production. Make a new revision for subsequent schema changes, and generate/review migrations against a development database before deploying them.
 
 **Backend lint and formatting (local)**
 
