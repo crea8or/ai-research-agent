@@ -1,0 +1,67 @@
+#!/bin/sh
+
+repo_root=$(git rev-parse --show-toplevel) || exit 1
+git_dir=$(git -C "$repo_root" rev-parse --absolute-git-dir) || exit 1
+pending_file="$git_dir/ruff-pre-commit-pending"
+cd "$repo_root/backend" || exit 1
+
+if ! command -v python >/dev/null 2>&1 || ! python -m ruff --version >/dev/null 2>&1; then
+    printf '%s\n' "Ruff is required for the pre-commit checks. Install backend/requirements.txt in your local Python environment."
+    exit 1
+fi
+
+if [ -f "$pending_file" ]; then
+    unstaged=0
+    while IFS= read -r path || [ -n "$path" ]; do
+        [ -n "$path" ] || continue
+        if ! git -C "$repo_root" diff --quiet -- "$path"; then
+            printf 'Ruff changed %s. Review and stage it with git add before retrying.\n' "$path"
+            unstaged=1
+        fi
+    done < "$pending_file"
+
+    if [ "$unstaged" -ne 0 ]; then
+        printf '%s\n' "Commit blocked until Ruff's fixes are staged."
+        exit 1
+    fi
+
+    rm -f "$pending_file" || exit 1
+fi
+
+before_fixes=$(git -C "$repo_root" diff --binary -- backend/app backend/tests | git -C "$repo_root" hash-object --stdin) || exit 1
+
+printf '%s\n' "Applying safe Ruff lint fixes..."
+lint_fix_status=0
+python -m ruff check app tests --fix || lint_fix_status=$?
+
+printf '%s\n' "Applying Ruff formatting..."
+format_status=0
+python -m ruff format app tests || format_status=$?
+
+printf '%s\n' "Checking Ruff formatting..."
+format_check_status=0
+python -m ruff format --check app tests || format_check_status=$?
+
+printf '%s\n' "Checking Ruff lint..."
+lint_check_status=0
+python -m ruff check app tests || lint_check_status=$?
+
+after_fixes=$(git -C "$repo_root" diff --binary -- backend/app backend/tests | git -C "$repo_root" hash-object --stdin) || exit 1
+
+if [ "$before_fixes" != "$after_fixes" ]; then
+    git -C "$repo_root" diff --name-only -- backend/app backend/tests > "$pending_file" || exit 1
+    printf '%s\n' "Ruff applied fixes. Review the changes, stage the affected files, and retry the commit."
+    if [ -s "$pending_file" ]; then
+        while IFS= read -r path || [ -n "$path" ]; do
+            [ -n "$path" ] && printf '  %s\n' "$path"
+        done < "$pending_file"
+    fi
+    exit 1
+fi
+
+if [ "$format_status" -ne 0 ] || [ "$lint_fix_status" -ne 0 ] || [ "$format_check_status" -ne 0 ] || [ "$lint_check_status" -ne 0 ]; then
+    printf '%s\n' "Commit blocked: Ruff reported issues that need manual attention."
+    exit 1
+fi
+
+printf '%s\n' "Ruff checks passed."

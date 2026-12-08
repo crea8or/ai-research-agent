@@ -13,7 +13,6 @@ class User(SQLModel, table=True):
         sa_column=Column(
             String(255),
             unique=True,
-            index=True,
             nullable=False,
         )
     )

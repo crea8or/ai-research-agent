@@ -47,11 +47,14 @@ The project is at the application-foundation stage. User authentication is imple
 - `backend/app/schemas/auth.py` — Pydantic request and response schemas for registration and login.
 - `backend/app/security/auth.py` — password hashing/verification and JWT creation/decoding.
 - `backend/app/services/auth_service.py` — user registration and credential authentication logic.
+- `backend/app/repositories/` — database access operations used by backend services.
+- `backend/app/repositories/user_repository.py` — user lookup by email or ID and user creation; it flushes changes but leaves transaction control to the service.
 - `backend/app/services/health_service.py` — database health-check business logic.
 - `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
 - `backend/app/logging_config.py` — application logging configuration.
 - `backend/app/services/` — service-layer code shared with or reused by routes.
-- `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, and dotenv dependencies.
+- `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, dotenv, Ruff, and test dependencies.
+- `backend/pyproject.toml` — Ruff line length, Python target version, and lint rules.
 - `backend/tests/conftest.py` — shared pytest fixtures, including an SQLite test database and FastAPI dependency overrides.
 - `backend/tests/unit/` — unit tests for authentication services and security helpers.
 - `backend/tests/integration/` — API tests for authentication and health endpoints.
@@ -61,6 +64,7 @@ The project is at the application-foundation stage. User authentication is imple
 - `backend/alembic.ini` and `backend/migrations/` — Alembic configuration, migration environment, and schema revisions.
 - `backend/Dockerfile` — includes the Alembic files and applies pending migrations before starting Uvicorn. It also packages tests and invokes the startup entrypoint, which runs selected tests and optional coverage before Uvicorn.
 - `docker-compose.yml` — starts the frontend, backend, and database. The backend service also receives test and coverage options.
+- `.github/workflows/ci.yml` — GitHub Actions workflow for backend lint/tests and frontend lint/build checks.
 - `.env.example` — environment/configuration template.
 - `README.md` — setup summary and service URLs.
 
@@ -136,9 +140,20 @@ The route passes that session to `check_database_connection()` in `services/heal
 
 `database.py` creates the SQLAlchemy/SQLModel engine from the typed `DATABASE_URL` setting. `pool_pre_ping=True` verifies database connections before reuse.
 
-Registration requests are validated by `schemas/auth.py`; passwords must be 12–128 characters. `auth_service.py` checks for an existing email, hashes the password, and creates the user. The `users` table's unique email constraint remains the database-level guard against duplicates.
+Registration requests are validated by `schemas/auth.py`; passwords must be 12–128 characters. `auth_service.py` checks for an existing email through `user_repository.py`, hashes the password, and asks the repository to add and flush the user. The service owns the transaction: it commits on success and rolls back before re-raising a persistence error. The `users` table's unique email constraint remains the database-level guard against duplicates.
 
-Login verifies the submitted password against its stored hash and returns a JWT with the user's ID as its subject and a configured expiration. `get_current_user()` in `dependencies.py` reads the Bearer token, validates it, and loads the active user. Missing, invalid, or inactive-user credentials receive `401 Unauthorized`.
+Login looks up the user through `user_repository.py`, verifies the submitted password against its stored hash, and returns a JWT with the user's ID as its subject and a configured expiration. `get_current_user()` in `dependencies.py` reads the Bearer token, validates it, and loads the active user. Missing, invalid, or inactive-user credentials receive `401 Unauthorized`.
+
+```text
+/auth/register -> auth_service.register_user
+                -> user_repository.get_by_email
+                -> hash password -> user_repository.create (add + flush)
+                -> service commits, or rolls back and re-raises on error
+
+/auth/login    -> auth_service.authenticate_user
+                -> user_repository.get_by_email
+                -> verify password -> create access token
+```
 
 FastAPI documentation is available at `http://localhost:8000/docs`.
 
@@ -189,6 +204,16 @@ index.html
 /register -> authService.register -> POST /auth/register
 ```
 
+## Continuous integration
+
+The `.github/workflows/ci.yml` workflow runs on pushes to `main` and pull requests targeting `main`.
+
+- **Backend checks** use Python 3.15, install `backend/requirements.txt`, apply migrations to a temporary SQLite database and run `alembic check`, run `ruff check app tests` and `ruff format --check app tests`, then run `pytest`.
+- **Frontend checks** use Node.js 26, install dependencies with `npm ci`, then run `npm run lint` and `npm run build`.
+- The workflow uses `actions/checkout@v5`, `actions/setup-python@v6`, and `actions/setup-node@v5`, which use Node.js 24.
+
+Pushing a feature branch by itself does not match the workflow's push filter; opening a pull request targeting `main` runs the checks. The workflow runs checks but does not enforce branch protection by itself. To require successful checks before merging, configure a GitHub branch protection rule or ruleset requiring the **Backend checks** and **Frontend checks** status checks.
+
 ## Configuration
 
 Copy `.env.example` to `.env`, then configure:
@@ -231,16 +256,24 @@ docker compose down -v
 
 Useful Commands:
 
+**Docker services**
+
 ```bash
+docker compose up --build -d
 docker compose logs -f backend
 docker compose restart backend
+```
 
-# Run tests manually in the running backend container
+**Backend tests in Docker**
+
+```bash
 docker compose exec backend python -m pytest
 docker compose exec backend python -m pytest -m unit
 docker compose exec backend python -m pytest -m integration
 docker compose exec backend python -m pytest --cov=app --cov-report=term-missing
+```
 
+**Backend tests (local)**
 git checkout -b test-branch-protection
 git push -u origin test-branch-protection
 
@@ -248,26 +281,116 @@ git add .
 git commit -m "refactor: establish structured backend architecture"
 git push
 
-python -c "import secrets; print(secrets.token_urlsafe(48))"
+```bash
+cd backend
+python -m pytest
+```
 
+The test setup supplies test-only settings and uses SQLite, so local test runs do not require your application's `DATABASE_URL`.
+
+**Backend setup and migrations (local)**
+
+```bash
 cd backend
 python -m pip install -r requirements.txt
-python -m alembic revision --autogenerate -m "describe schema change"
-python -m alembic upgrade head
 
+# View available migration revisions (does not connect to the database)
+python -m alembic history
+
+# Check which revision is applied to the configured database
+python -m alembic current
+
+# Check for model changes that do not have a migration yet
+python -m alembic check
+
+# Only after changing a database model
+python -m alembic revision --autogenerate -m "describe schema change"
+# Review the generated file in migrations/versions/ before applying it
+python -m alembic upgrade head
+```
+
+For local Alembic commands, configure the backend settings and point `DATABASE_URL` at your development database. The Compose hostname `db` is only resolvable inside the Docker network; from the host, use the database's `localhost` port.
+
+**Backend migrations in Docker**
+
+```bash
+# Generate a revision only after changing a database model
+docker compose exec backend python -m alembic revision --autogenerate -m "describe schema change"
+
+# Review the generated file under backend/migrations/versions/ before applying
+docker compose exec backend python -m alembic history
+docker compose exec backend python -m alembic current
+docker compose exec backend python -m alembic check
+
+# Apply immediately to the Compose database, if needed
+docker compose exec backend python -m alembic upgrade head
+```
+
+The backend entrypoint already runs `alembic upgrade head` at startup. You do not need to run every Alembic command each time you start Docker: generate and review a migration only when a model changes; `history` and `current` are checks you can run when needed. Startup applies only revisions not yet recorded in the database. If the backend is already running when you add a migration, run `upgrade head` manually or restart the backend to apply it.
+
+The GitHub Actions backend job also runs `alembic check` against a temporary SQLite database after applying committed migrations. This fails CI if model metadata has changes not represented by a migration; it does not generate migrations automatically. Create and review the migration locally, then push it with the model change.
+
+**PostgreSQL verification (manual):**
+
+```bash
+docker compose exec backend alembic upgrade head
+docker compose exec backend alembic current
+```
+
+These commands reported revision `c4fc3b1b222e (head)` when last checked. Duplicate-email rejection and transaction rollback were also verified against PostgreSQL using temporary records, which were cleaned up. A dedicated PostgreSQL integration-test job is not yet part of CI.
+
+**Migration safety:** Never edit a migration that has already been applied in production. Make a new revision for subsequent schema changes, and generate/review migrations against a development database before deploying them.
+
+**Backend lint and formatting (local)**
+
+Install the backend dependencies, then enable the repository's pre-commit hook once per clone. Before a commit, it runs Ruff formatting and safe lint auto-fixes, then verifies both checks. If Ruff changes files, the hook pauses the commit so you can review and stage those changes before retrying. Any remaining non-fixable issues must be corrected before the commit can proceed.
+
+```bash
+python -m pip install -r backend/requirements.txt
+git config core.hooksPath .githooks
+```
+
+To apply and verify Ruff fixes manually, run:
+
+```bash
 cd backend
-python -m ruff check app tests
-python -m ruff format --check app tests
 python -m ruff check app tests --fix
 python -m ruff format app tests
+python -m ruff format --check app tests
+python -m ruff check app tests
+```
 
+**Frontend checks (local)**
+
+```bash
 cd frontend
 npm run lint
 npm run build
+```
 
+**Git branch and sync**
 
-docker compose up --build -d
+```bash
+git checkout -b test-branch-protection
+git push -u origin test-branch-protection
 
+git checkout main
+git pull origin main
+git pull
+```
+
+**Git commit and push**
+
+```bash
+git add .
+git commit -m "refactor: establish structured backend architecture"
+git push
+```
+
+**Generate a JWT secret**
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
 The backend container automatically applies pending Alembic migrations, runs tests with coverage, then starts Uvicorn. Configure these startup checks in `.env`:
