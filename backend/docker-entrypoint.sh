@@ -30,7 +30,6 @@ case "$run_coverage" in
         ;;
     *)
         echo "Invalid RUN_COVERAGE '$run_coverage'. Use true or false." >&2
-        exit 2
         ;;
 esac
 

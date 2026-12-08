@@ -1,9 +1,11 @@
 from fastapi import APIRouter, HTTPException, status
+from pydantic import BaseModel, Field
 
 from app.dependencies import CurrentUser, SessionDep
 from app.schemas.auth import TokenResponse, UserLogin, UserRegister, UserResponse
 from app.services.auth_service import authenticate_user, register_user
 from app.services.health_service import check_database_connection
+from app.services.llm_service import generate_response
 
 router = APIRouter()
 
@@ -72,3 +74,27 @@ def login(data: UserLogin, session: SessionDep):
 @router.get("/users/me", response_model=UserResponse)
 def get_profile(user: CurrentUser):
     return user
+
+
+class ChatRequest(BaseModel):
+    prompt: str = Field(min_length=1, max_length=1000)
+
+
+class ChatResponse(BaseModel):
+    response: str
+
+
+# NOTE: This is a basic generation endpoint. Conversation history, prompt
+# templates, streaming, and context management will be added in subsequent
+# iterations.
+# TODO: Require CurrentUser here before exposing this endpoint outside local
+# development.
+@router.post("/ai/generate", response_model=ChatResponse)
+async def generate(data: ChatRequest):
+    try:
+        result = await generate_response(data.prompt)
+        return ChatResponse(response=result)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502, detail="AI model is currently unavailable"
+        ) from exc
