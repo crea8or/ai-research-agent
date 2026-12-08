@@ -6,7 +6,7 @@ Keep this file updated whenever a folder, service, endpoint, data model, externa
 
 ## What this project is
 
-A small full-stack **AI Research & Execution Agent** with application health checks and basic user registration and JWT authentication.
+A small full-stack **AI Research & Execution Agent** with application health checks, user registration and JWT authentication, and a basic local-LLM generation endpoint backed by Ollama.
 
 ```text
 Browser
@@ -14,11 +14,11 @@ Browser
 React frontend
   ↓ REST API
 FastAPI backend
-  ↓ SQL
-PostgreSQL
+  ├─ SQL → PostgreSQL
+  └─ HTTP → Ollama
 ```
 
-The project is at the application-foundation stage. User authentication is implemented; the AI research and execution features are not implemented yet.
+The project is at the application-foundation stage. User authentication is implemented, and the first local-LLM generation flow is available. Conversation history, prompt templates, streaming, context management, and authenticated AI generation are not implemented yet.
 
 ## Folder structure
 
@@ -34,6 +34,7 @@ The project is at the application-foundation stage. User authentication is imple
 - `frontend/src/features/dashboard/` — dashboard page and system-health presentation.
 - `frontend/src/hooks/useSystemHealth.ts` — loads and tracks backend and database health state.
 - `frontend/src/services/api/` — shared API client and health endpoint functions.
+- `frontend/src/services/api/ai.ts` — frontend helper for POST `/ai/generate` requests.
 - `frontend/src/types/api.ts` — TypeScript response types for health endpoints.
 - `frontend/src/index.css` — global styles and Tailwind CSS entry point.
 - `frontend/package.json` — React, React Router, Vite, Tailwind CSS dependencies, and commands.
@@ -50,6 +51,7 @@ The project is at the application-foundation stage. User authentication is imple
 - `backend/app/repositories/` — database access operations used by backend services.
 - `backend/app/repositories/user_repository.py` — user lookup by email or ID and user creation; it flushes changes but leaves transaction control to the service.
 - `backend/app/services/health_service.py` — database health-check business logic.
+- `backend/app/services/llm_service.py` — sends prompts to Ollama's `/api/generate` endpoint and returns the generated text.
 - `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
 - `backend/app/logging_config.py` — application logging configuration.
 - `backend/app/services/` — service-layer code shared with or reused by routes.
@@ -63,7 +65,7 @@ The project is at the application-foundation stage. User authentication is imple
 - `backend/requirements.txt` also includes pytest, pytest-cov, and httpx for backend tests.
 - `backend/alembic.ini` and `backend/migrations/` — Alembic configuration, migration environment, and schema revisions.
 - `backend/Dockerfile` — includes the Alembic files and applies pending migrations before starting Uvicorn. It also packages tests and invokes the startup entrypoint, which runs selected tests and optional coverage before Uvicorn.
-- `docker-compose.yml` — starts the frontend, backend, and database. The backend service also receives test and coverage options.
+- `docker-compose.yml` — starts the frontend, backend, and database. The backend service also receives test and coverage options and exposes `host.docker.internal` for the Ollama process running on the host.
 - `.github/workflows/ci.yml` — GitHub Actions workflow for backend lint/tests and frontend lint/build checks.
 - `.env.example` — environment/configuration template.
 - `README.md` — setup summary and service URLs.
@@ -127,6 +129,7 @@ The frontend uses React Router for page routing and Tailwind CSS 4 through the V
 | `POST` | `/auth/register`   | Creates a user account                                        |
 | `POST` | `/auth/login`      | Authenticates credentials and returns a JWT access token      |
 | `GET`  | `/users/me`        | Returns the authenticated user's profile                      |
+| `POST` | `/ai/generate`     | Sends a prompt to Ollama and returns generated text           |
 
 The basic health endpoint returns:
 
@@ -143,6 +146,8 @@ The route passes that session to `check_database_connection()` in `services/heal
 Registration requests are validated by `schemas/auth.py`; passwords must be 12–128 characters. `auth_service.py` checks for an existing email through `user_repository.py`, hashes the password, and asks the repository to add and flush the user. The service owns the transaction: it commits on success and rolls back before re-raising a persistence error. The `users` table's unique email constraint remains the database-level guard against duplicates.
 
 Login looks up the user through `user_repository.py`, verifies the submitted password against its stored hash, and returns a JWT with the user's ID as its subject and a configured expiration. `get_current_user()` in `dependencies.py` reads the Bearer token, validates it, and loads the active user. Missing, invalid, or inactive-user credentials receive `401 Unauthorized`.
+
+The `/ai/generate` endpoint accepts `{ "prompt": "..." }` and delegates to `services/llm_service.py`. The service calls Ollama's `POST /api/generate` API with non-streaming output and the configured model. Ollama connection or model failures are returned as `502 Bad Gateway`. This endpoint is currently unauthenticated and is intended only for local development until it depends on `CurrentUser`.
 
 ```text
 /auth/register -> auth_service.register_user
@@ -173,6 +178,7 @@ Docker Compose reads `.env` for database credentials and URLs.
 10. JSON status travels back through the API client and health hook to update the dashboard badges.
 11. On `/login`, the frontend posts credentials to `/auth/login`, requests `/users/me` with a Bearer authorization header, then keeps the token in `AuthContext` memory and redirects to the dashboard.
 12. On `/register`, the frontend posts account details to `/auth/register`.
+13. The frontend AI helper posts to `/ai/generate`; the backend forwards the prompt to Ollama through `host.docker.internal:11434` and returns the generated response.
 
 Before Uvicorn starts, the backend entrypoint runs the test suite selected by `TEST_MODE`. When `RUN_COVERAGE=true`, it prints a coverage report. Failed tests prevent Uvicorn from starting.
 
@@ -202,6 +208,10 @@ index.html
        -> authService.getCurrentUser -> GET /users/me (Bearer token) -> profile
        -> AuthContext in App memory -> dashboard -> Sign Out clears token
 /register -> authService.register -> POST /auth/register
+
+/ai/generate -> frontend ai.ts -> POST /ai/generate
+             -> routes.py -> services/llm_service.py
+             -> Ollama /api/generate -> JSON { response: "..." }
 ```
 
 ## Continuous integration
@@ -232,8 +242,10 @@ Copy `.env.example` to `.env`, then configure:
 - `ACCESS_TOKEN_EXPIRE_MINUTES`
 - `TEST_MODE` — backend startup test selection: `all` (default), `unit`, `integration`, or `none`.
 - `RUN_COVERAGE` — prints startup coverage when `true` (default); set to `false` to run tests without coverage.
+- `OLLAMA_BASE_URL` — Ollama API base URL. The default is `http://host.docker.internal:11434`, which lets the Docker backend reach Ollama on the host.
+- `OLLAMA_MODEL` — Ollama model name. The default is `llama3.2:1b`.
 
-Inside Docker, the backend uses host `db`. In the browser, the frontend uses `localhost:8000`.
+Inside Docker, the backend uses host `db` for PostgreSQL and `host.docker.internal` for Ollama. In the browser, the frontend uses `localhost:8000`. Ollama must be running on the host and have the configured model pulled before `/ai/generate` can succeed.
 
 ## Services and ports
 
@@ -433,6 +445,8 @@ For `.env`-only changes, `docker compose up -d backend` recreates the backend wi
 21. `backend/app/database.py`
 22. `backend/migrations/versions/`
 23. `backend/app/services/health_service.py`
+24. `backend/app/services/llm_service.py`
+25. `frontend/src/services/api/ai.ts`
 
 ## How to maintain this guide
 
