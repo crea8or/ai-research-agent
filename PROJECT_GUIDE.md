@@ -343,12 +343,21 @@ These commands reported revision `c4fc3b1b222e (head)` when last checked. Duplic
 
 **Backend lint and formatting (local)**
 
+Install the backend dependencies, then enable the repository's pre-commit hook once per clone. Before a commit, it runs Ruff formatting and safe lint auto-fixes, then verifies both checks. If Ruff changes files, the hook pauses the commit so you can review and stage those changes before retrying. Any remaining non-fixable issues must be corrected before the commit can proceed.
+
+```bash
+python -m pip install -r backend/requirements.txt
+git config core.hooksPath .githooks
+```
+
+To apply and verify Ruff fixes manually, run:
+
 ```bash
 cd backend
-python -m ruff check app tests
-python -m ruff format --check app tests
 python -m ruff check app tests --fix
 python -m ruff format app tests
+python -m ruff format --check app tests
+python -m ruff check app tests
 ```
 
 **Frontend checks (local)**
