@@ -7,9 +7,7 @@ def get_by_email(
     session: Session,
     email: str,
 ) -> User | None:
-    return session.exec(
-        select(User).where(User.email == email)
-    ).first()
+    return session.exec(select(User).where(User.email == email)).first()
 
 
 def get_by_id(
