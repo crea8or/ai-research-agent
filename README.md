@@ -12,12 +12,14 @@ using open-source technologies.
 - PostgreSQL
 - SQLAlchemy
 - Docker Compose
+- Ollama
 
 ## Prerequisites
 
 - Python 3.15+
 - Node.js 26+
 - Docker Desktop
+- Ollama
 - Git
 
 ## Setup
@@ -25,7 +27,11 @@ using open-source technologies.
 1. Clone the repository.
 2. Copy `.env.example` to `.env`.
 3. Configure local environment variables.
-4. Run:
+4. Install and start Ollama, then pull the configured model:
+
+   ollama pull llama3.2:1b
+
+5. Run:
 
    docker compose up --build
 
@@ -38,4 +44,5 @@ using open-source technologies.
 
 ## Project Status
 
-Day 1: Application foundation.
+Day 1: Application foundation and authentication.
+Local Ollama text generation endpoint and Docker host integration.
