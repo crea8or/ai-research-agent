@@ -22,6 +22,7 @@ app.add_middleware(
     allow_origins=[settings.frontend_url],
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
+    allow_credentials=True,
 )
 
 app.add_exception_handler(

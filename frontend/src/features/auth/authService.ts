@@ -18,6 +18,7 @@ export async function login(
 ): Promise<AuthToken> {
   const response = await fetch(`${API_URL}/auth/login`, {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email, password }),
   });
@@ -27,6 +28,34 @@ export async function login(
   }
 
   return response.json() as Promise<AuthToken>;
+}
+
+export async function refreshSession(): Promise<AuthToken | null> {
+  const response = await fetch(`${API_URL}/auth/refresh`, {
+    method: "POST",
+    credentials: "include",
+  });
+
+  if (response.status === 401) {
+    return null;
+  }
+
+  if (!response.ok) {
+    throw new Error("Unable to restore your session");
+  }
+
+  return response.json() as Promise<AuthToken>;
+}
+
+export async function logout(): Promise<void> {
+  const response = await fetch(`${API_URL}/auth/logout`, {
+    method: "POST",
+    credentials: "include",
+  });
+
+  if (!response.ok) {
+    throw new Error("Unable to sign out");
+  }
 }
 
 export async function getCurrentUser(accessToken: string): Promise<AuthUser> {

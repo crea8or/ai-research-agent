@@ -8,7 +8,7 @@ interface ChatMessage {
 }
 
 export function ChatPage() {
-  const { accessToken } = useAuth();
+  const { accessToken, refreshAccessToken } = useAuth();
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const [input, setInput] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -43,6 +43,7 @@ export function ChatPage() {
       const result = await sendMessage(
         message,
         accessToken,
+        refreshAccessToken,
         conversationId,
       );
 

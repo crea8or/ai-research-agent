@@ -3,7 +3,8 @@ import { createContext, useContext } from "react";
 interface AuthContextValue {
   accessToken: string | null;
   signIn: (accessToken: string) => void;
-  signOut: () => void;
+  signOut: () => Promise<void>;
+  refreshAccessToken: () => Promise<string | null>;
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null);

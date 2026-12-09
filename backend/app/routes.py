@@ -1,6 +1,7 @@
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Cookie, HTTPException, Response, status
 from sqlmodel import select
 
+from app.config import get_settings
 from app.dependencies import CurrentUser, SessionDep
 from app.models.conversation import Conversation
 from app.models.message import Message
@@ -11,11 +12,44 @@ from app.schemas.chat import (
     ConversationResponse,
     MessageResponse,
 )
+from app.security.auth import create_access_token
 from app.services.auth_service import authenticate_user, register_user
 from app.services.chat_service import chat
 from app.services.health_service import check_database_connection
+from app.services.refresh_token_service import (
+    InvalidRefreshTokenError,
+    create_refresh_token,
+    revoke_refresh_token,
+    rotate_refresh_token,
+)
 
 router = APIRouter()
+settings = get_settings()
+REFRESH_COOKIE_NAME = "refresh_token"
+
+
+def set_refresh_cookie(response: Response, token: str) -> None:
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        secure=settings.refresh_cookie_secure
+        or settings.environment.lower() == "production",
+        samesite="lax",
+        max_age=settings.refresh_token_expire_days * 24 * 60 * 60,
+        path="/auth",
+    )
+
+
+def clear_refresh_cookie(response: Response) -> None:
+    response.delete_cookie(
+        key=REFRESH_COOKIE_NAME,
+        httponly=True,
+        secure=settings.refresh_cookie_secure
+        or settings.environment.lower() == "production",
+        samesite="lax",
+        path="/auth",
+    )
 
 
 @router.get("/")
@@ -59,24 +93,80 @@ def register(data: UserRegister, session: SessionDep):
 
 
 @router.post("/auth/login", response_model=TokenResponse)
-def login(data: UserLogin, session: SessionDep):
-    token = authenticate_user(
+def login(data: UserLogin, response: Response, session: SessionDep):
+    user = authenticate_user(
         session,
         str(data.email),
         data.password,
     )
 
-    if token is None:
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    if user.id is None:
+        raise RuntimeError("Authenticated user has no database ID")
+
+    access_token = create_access_token(str(user.id))
+    refresh_token = create_refresh_token(session, user.id)
+    try:
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+
+    set_refresh_cookie(response, refresh_token)
+
     return {
-        "access_token": token,
+        "access_token": access_token,
         "token_type": "bearer",
     }
+
+
+@router.post("/auth/refresh", response_model=TokenResponse)
+def refresh_access_token(
+    response: Response,
+    session: SessionDep,
+    refresh_token: str | None = Cookie(default=None),
+):
+    if refresh_token is None:
+        clear_refresh_cookie(response)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing refresh token",
+        )
+
+    try:
+        user, rotated_token = rotate_refresh_token(session, refresh_token)
+    except InvalidRefreshTokenError as exc:
+        clear_refresh_cookie(response)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired refresh token",
+        ) from exc
+
+    set_refresh_cookie(response, rotated_token)
+    return {
+        "access_token": create_access_token(str(user.id)),
+        "token_type": "bearer",
+    }
+
+
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(
+    response: Response,
+    session: SessionDep,
+    refresh_token: str | None = Cookie(default=None),
+):
+    if refresh_token is not None:
+        revoke_refresh_token(session, refresh_token)
+
+    clear_refresh_cookie(response)
+    response.status_code = status.HTTP_204_NO_CONTENT
+    return response
 
 
 @router.get("/users/me", response_model=UserResponse)

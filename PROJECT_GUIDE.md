@@ -18,7 +18,7 @@ FastAPI backend
   └─ HTTP → Ollama
 ```
 
-The project is at the application-foundation stage. User authentication and basic authenticated chat are implemented. The chat supports sending messages in the active conversation; conversation loading, improved token lifecycle, Markdown rendering, and streaming remain future milestones. Prompt templates and context management are also not implemented yet.
+The project is at the application-foundation stage. User authentication, persistent login through rotating refresh tokens, and basic authenticated chat are implemented. The chat supports sending messages in the active conversation; conversation loading, Markdown rendering, and streaming remain future milestones. Prompt templates and context management are also not implemented yet.
 
 Today's implementation is the first working version, not the final production architecture. The following improvements are future work:
 
@@ -42,12 +42,13 @@ Today's implementation is the first working version, not the final production ar
 - `frontend/src/components/layout/` — shared application shell: header, sidebar, and nested route outlet.
 - `frontend/src/components/ui/` — reusable UI primitives such as cards and status badges.
 - `frontend/src/features/auth/` — login and registration pages plus authentication API calls.
-- `frontend/src/features/auth/authContext.ts` — in-memory access-token context shared by login and the app layout.
-- `frontend/src/features/auth/authService.ts` — login, registration, and authenticated profile requests.
+- `frontend/src/features/auth/authContext.ts` — access-token context and sign-in, sign-out, and refresh operations.
+- `frontend/src/features/auth/authService.ts` — credentialed login, refresh, logout, registration, and authenticated profile requests.
 - `frontend/src/features/dashboard/` — dashboard page and system-health presentation.
 - `frontend/src/features/chat/` — basic authenticated chat page.
 - `frontend/src/hooks/useSystemHealth.ts` — loads and tracks backend and database health state.
 - `frontend/src/services/api/` — shared API client and health endpoint functions.
+- `frontend/src/services/api/authenticatedFetch.ts` — retries a protected API request once after refreshing an expired access token.
 - `frontend/src/services/api/chat.ts` — sends authenticated messages to the chat endpoint.
 - `frontend/src/services/api/ai.ts` — legacy helper for `/ai/generate`; that route is no longer registered and this helper is not used by the chat page.
 - `frontend/src/types/api.ts` — TypeScript response types for health endpoints.
@@ -61,10 +62,12 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/routes.py` — HTTP endpoint definitions.
 - `backend/app/models/user.py` — SQLModel user table with a unique email column.
 - `backend/app/models/conversation.py` and `backend/app/models/message.py` — persistent conversation ownership and ordered chat messages.
+- `backend/app/models/refresh_session.py` — hashed refresh-token sessions with expiry, revocation, and token-family tracking.
 - `backend/app/schemas/auth.py` — Pydantic request and response schemas for registration and login.
 - `backend/app/schemas/chat.py` — chat request and response schemas, including conversation and message responses.
 - `backend/app/security/auth.py` — password hashing/verification and JWT creation/decoding.
 - `backend/app/services/auth_service.py` — user registration and credential authentication logic.
+- `backend/app/services/refresh_token_service.py` — refresh-token creation, rotation, replay detection, and family revocation.
 - `backend/app/repositories/` — database access operations used by backend services.
 - `backend/app/repositories/user_repository.py` — user lookup by email or ID and user creation; it flushes changes but leaves transaction control to the service.
 - `backend/app/services/health_service.py` — database health-check business logic.
@@ -96,7 +99,7 @@ Generated dependencies such as `node_modules/`, `dist/`, virtual environments, a
 
 1. `frontend/index.html` provides the `<div id="root">`.
 2. `frontend/src/main.tsx` imports global styles and mounts `app/App.tsx` inside React's `StrictMode`.
-3. `app/App.tsx` holds the access token in React state and provides it to routes through `AuthContext`.
+3. `app/App.tsx` restores a session on startup by calling the refresh endpoint, holds the access token in React state, and provides it through `AuthContext`.
 4. The `/` and `/chat` routes render the dashboard and chat page inside `AppLayout`; `/login` and `/register` render their standalone auth pages.
 5. `DashboardPage` includes `SystemHealth`, which uses `useSystemHealth()` to load application and database status in parallel.
 6. `services/api/health.ts` calls `apiGet()` for `/health` and `/health/database`.
@@ -104,9 +107,9 @@ Generated dependencies such as `node_modules/`, `dist/`, virtual environments, a
 8. The health hook tracks loading, results, and errors; successful results are rendered as status badges.
 9. `ChatPage` reads the access token from `AuthContext`, sends messages through `services/api/chat.ts`, and displays replies for the active conversation.
 
-The login page calls `login(email, password)`, calls `getCurrentUser()` for `/users/me` with `Authorization: Bearer <token>`, then stores the token in the in-memory context and redirects to the dashboard. The sidebar shows Sign Out while a token is present; signing out clears it and returns to the login page. Tokens are not written to `localStorage`; reloading the page clears the in-memory state. The registration page calls `register(email, password)` and links back to sign-in.
+The login page calls `login(email, password)`, calls `getCurrentUser()` for `/users/me` with `Authorization: Bearer <token>`, then stores the short-lived access token in React memory and redirects to the dashboard. Login also sets an HttpOnly refresh-token cookie; the opaque refresh token itself is stored in the database only as a SHA-256 hash. On page load, `App.tsx` calls `/auth/refresh` with credentials to restore the access token before displaying routes. The frontend keeps the access token out of `localStorage`. Protected requests use `authenticatedFetch`, which refreshes and retries once after a `401`. Signing out calls `/auth/logout` to revoke the token family and clear the cookie. The registration page calls `register(email, password)` and links back to sign-in.
 
-**Frontend chat scope:** The current milestone is basic authenticated chat. The sidebar links to `/chat`; the page sends messages with the in-memory auth token and keeps the active conversation and displayed messages in component state. Later milestones will improve token lifecycle, add conversation loading, render Markdown, and support streaming.
+**Frontend chat scope:** The current milestone is basic authenticated chat. The sidebar links to `/chat`; the page sends messages with the in-memory access token and keeps the active conversation and displayed messages in component state. Later milestones will add conversation loading, render Markdown, and support streaming.
 
 ```text
 index.html
@@ -154,7 +157,9 @@ The frontend uses React Router for page routing and Tailwind CSS 4 through the V
 | `GET`  | `/health`          | Returns basic backend health                                  |
 | `GET`  | `/health/database` | Opens a database session and runs the database health service |
 | `POST` | `/auth/register`   | Creates a user account                                        |
-| `POST` | `/auth/login`      | Authenticates credentials and returns a JWT access token      |
+| `POST` | `/auth/login`      | Authenticates credentials, returns an access token, and sets a refresh cookie |
+| `POST` | `/auth/refresh`    | Rotates the refresh cookie and returns a new access token     |
+| `POST` | `/auth/logout`     | Revokes the refresh-token family and clears the cookie       |
 | `GET`  | `/users/me`        | Returns the authenticated user's profile                      |
 | `POST` | `/ai/chat`         | Authenticated chat; creates or continues a conversation       |
 | `GET`  | `/ai/conversations` | Lists conversations owned by the authenticated user           |
@@ -174,7 +179,9 @@ The route passes that session to `check_database_connection()` in `services/heal
 
 Registration requests are validated by `schemas/auth.py`; passwords must be 12–128 characters. `auth_service.py` checks for an existing email through `user_repository.py`, hashes the password, and asks the repository to add and flush the user. The service owns the transaction: it commits on success and rolls back before re-raising a persistence error. The `users` table's unique email constraint remains the database-level guard against duplicates.
 
-Login looks up the user through `user_repository.py`, verifies the submitted password against its stored hash, and returns a JWT with the user's ID as its subject and a configured expiration. `get_current_user()` in `dependencies.py` reads the Bearer token, validates it, and loads the active user. Missing, invalid, or inactive-user credentials receive `401 Unauthorized`.
+Login looks up the user through `user_repository.py` and verifies the submitted password against its stored hash. It returns a short-lived JWT with the user's ID as its subject and sets an HttpOnly refresh cookie. `refresh_token_service.py` stores only a SHA-256 hash of each opaque refresh token. Refresh rotates the token, rejects expired or replayed tokens, and revokes the token family on replay. Logout revokes the family. The cookie uses `SameSite=Lax`, path `/auth`, and `Secure` in production (or when `REFRESH_COOKIE_SECURE=true`); its lifetime is configured by `REFRESH_TOKEN_EXPIRE_DAYS`.
+
+On application startup, the frontend exchanges the cookie at `/auth/refresh` before rendering routes. Refresh network failures show a retry state instead of silently treating the user as signed out. `get_current_user()` in `dependencies.py` reads the access-token Bearer header, validates it, and loads the active user. Missing, invalid, or inactive-user credentials receive `401 Unauthorized`.
 
 `POST /ai/chat` requires `CurrentUser` and accepts a message plus an optional `conversation_id`. Without an ID, `chat_service.py` creates a conversation titled from the first message; with an ID, it verifies the conversation belongs to the caller. A mismatched or unknown ID returns `404`, and missing or invalid authentication returns `401`.
 
@@ -190,7 +197,12 @@ For each request, the chat service loads all stored messages for the conversatio
 
 /auth/login    -> auth_service.authenticate_user
                 -> user_repository.get_by_email
-                -> verify password -> create access token
+                -> verify password -> create access token + refresh cookie/session
+
+/auth/refresh  -> refresh_token_service.rotate_refresh_token
+                -> revoke old token -> store replacement hash -> return new access token
+
+/auth/logout   -> refresh_token_service.revoke_refresh_token -> clear refresh cookie
 ```
 
 FastAPI documentation is available at `http://localhost:8000/docs`.
@@ -209,9 +221,11 @@ Docker Compose reads `.env` for database credentials and URLs.
 8. `dependencies.py` calls `get_session()` from `database.py`.
 9. `health_service.py` executes `SELECT 1` through that session.
 10. JSON status travels back through the API client and health hook to update the dashboard badges.
-11. On `/login`, the frontend posts credentials to `/auth/login`, requests `/users/me` with a Bearer authorization header, then keeps the token in `AuthContext` memory and redirects to the dashboard.
-12. On `/register`, the frontend posts account details to `/auth/register`.
-13. On `/chat`, `ChatPage` sends a message and the in-memory Bearer token to `/ai/chat`; the backend loads and persists conversation messages, prepends the system prompt, then sends the request to Ollama through `host.docker.internal:11434`.
+11. On `/login`, the frontend posts credentials to `/auth/login` with credentials enabled, requests `/users/me` with a Bearer access token, then keeps the token in `AuthContext` memory and redirects to the dashboard.
+12. On startup, `App.tsx` posts to `/auth/refresh` with credentials enabled before rendering routes. The backend rotates the HttpOnly refresh cookie and returns a new access token.
+13. Protected API calls retry once after a `401` by refreshing the access token. Sign out posts to `/auth/logout`, which revokes the refresh-token family and clears its cookie.
+14. On `/register`, the frontend posts account details to `/auth/register`.
+15. On `/chat`, `ChatPage` sends a message and the in-memory Bearer token to `/ai/chat`; the backend loads and persists conversation messages, prepends the system prompt, then sends the request to Ollama through `host.docker.internal:11434`.
 
 Before Uvicorn starts, the backend entrypoint runs the test suite selected by `TEST_MODE`. When `RUN_COVERAGE=true`, it prints a coverage report. Failed tests prevent Uvicorn from starting.
 
@@ -239,7 +253,10 @@ index.html
 
 /login -> authService.login -> POST /auth/login -> access token
        -> authService.getCurrentUser -> GET /users/me (Bearer token) -> profile
-       -> AuthContext in App memory -> dashboard -> Sign Out clears token
+       -> AuthContext in App memory -> dashboard
+/startup -> POST /auth/refresh (HttpOnly cookie) -> rotate cookie -> access token
+/protected request -> authenticatedFetch -> on 401 refresh once and retry once
+/sign out -> POST /auth/logout -> revoke refresh-token family and clear cookie
 /register -> authService.register -> POST /auth/register
 
 /chat -> ChatPage -> POST /ai/chat (Bearer token, message, optional conversation_id)
@@ -278,6 +295,8 @@ Copy `.env.example` to `.env`, then configure:
 - `JWT_SECRET_KEY`
 - `JWT_ALGORITHM`
 - `ACCESS_TOKEN_EXPIRE_MINUTES`
+- `REFRESH_TOKEN_EXPIRE_DAYS` — refresh-cookie and refresh-session lifetime; defaults to `7`.
+- `REFRESH_COOKIE_SECURE` — set to `true` to require HTTPS for the refresh cookie. Production environments always enable this.
 - `TEST_MODE` — backend startup test selection: `all` (default), `unit`, `integration`, or `none`.
 - `RUN_COVERAGE` — prints startup coverage when `true` (default); set to `false` to run tests without coverage.
 - `OLLAMA_BASE_URL` — Ollama API base URL. The default is `http://host.docker.internal:11434`, which lets the Docker backend reach Ollama on the host.

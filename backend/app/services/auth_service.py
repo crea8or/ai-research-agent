@@ -3,11 +3,7 @@ from sqlmodel import Session
 from app.models.user import User
 from app.repositories import user_repository
 from app.schemas.auth import UserRegister
-from app.security.auth import (
-    create_access_token,
-    hash_password,
-    verify_password,
-)
+from app.security.auth import hash_password, verify_password
 
 
 def register_user(
@@ -38,7 +34,7 @@ def authenticate_user(
     session: Session,
     email: str,
     password: str,
-) -> str | None:
+) -> User | None:
     user = user_repository.get_by_email(session, email)
 
     if not user or not user.is_active:
@@ -47,4 +43,4 @@ def authenticate_user(
     if not verify_password(password, user.hashed_password):
         return None
 
-    return create_access_token(str(user.id))
+    return user

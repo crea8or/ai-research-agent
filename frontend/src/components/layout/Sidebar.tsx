@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 
 import { useAuth } from "../../features/auth/authContext";
@@ -5,6 +6,18 @@ import { useAuth } from "../../features/auth/authContext";
 export function Sidebar() {
   const navigate = useNavigate();
   const { accessToken, signOut } = useAuth();
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+
+  async function handleSignOut() {
+    setSignOutError(null);
+
+    try {
+      await signOut();
+      navigate("/login", { replace: true });
+    } catch {
+      setSignOutError("Unable to sign out. Please try again.");
+    }
+  }
 
   return (
     <aside className="w-64 shrink-0 border-r border-slate-200 bg-white p-5">
@@ -41,10 +54,7 @@ export function Sidebar() {
         {accessToken ? (
           <button
             className="block w-full rounded-lg px-3 py-2 text-left text-sm text-slate-600 hover:bg-slate-50"
-            onClick={() => {
-              signOut();
-              navigate("/login", { replace: true });
-            }}
+            onClick={() => void handleSignOut()}
             type="button"
           >
             Sign Out
@@ -62,6 +72,11 @@ export function Sidebar() {
           >
             Sign In
           </NavLink>
+        )}
+        {signOutError && (
+          <p className="text-xs text-red-600" role="alert">
+            {signOutError}
+          </p>
         )}
       </nav>
     </aside>
