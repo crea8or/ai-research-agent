@@ -1,1 +1,19 @@
-Generic single-database configuration.
+## Database migrations
+
+From the repository root, create a migration and apply it after reviewing the
+generated revision:
+
+```powershell
+.\backend\migrate.ps1 -Message "describe the schema change"
+```
+
+The script generates one Alembic revision in the backend container, displays
+its path, and waits for `APPLY` before upgrading the database and showing the
+current revision. If you do not approve it, the generated file is left in place
+for editing or removal.
+
+The backend entrypoint applies committed migrations with `alembic upgrade head`
+on startup. CI also applies migrations and runs `alembic check`, which fails
+when model metadata has changes that are not represented by a migration.
+Autogeneration remains an explicit, reviewed development step so unreviewed
+schema changes are not created or applied automatically.
