@@ -1,10 +1,15 @@
 import { createContext, useContext } from "react";
 
-interface AuthContextValue {
+export type SessionState = "loading" | "ready" | "error";
+
+export interface AuthContextValue {
   accessToken: string | null;
   signIn: (accessToken: string) => void;
   signOut: () => Promise<void>;
   refreshAccessToken: () => Promise<string | null>;
+  sessionState: SessionState;
+  sessionError: string | null;
+  retrySessionRestore: () => Promise<void>;
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null);

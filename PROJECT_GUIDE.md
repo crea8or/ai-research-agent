@@ -37,12 +37,14 @@ Today's implementation is the first working version, not the final production ar
 
 - `frontend/` — React + TypeScript user interface.
 - `frontend/src/main.tsx` — imports global styles and mounts the React application in `StrictMode`.
-- `frontend/src/app/App.tsx` — provides the React Router configuration to the application.
+- `frontend/src/app/App.tsx` — composes the authentication provider, session gate, and React Router.
 - `frontend/src/app/router.tsx` — maps the dashboard and chat routes to the application layout, with standalone login and registration routes.
 - `frontend/src/components/layout/` — shared application shell: header, sidebar, and nested route outlet.
 - `frontend/src/components/ui/` — reusable UI primitives such as cards and status badges.
 - `frontend/src/features/auth/` — login and registration pages plus authentication API calls.
-- `frontend/src/features/auth/authContext.ts` — access-token context and sign-in, sign-out, and refresh operations.
+- `frontend/src/features/auth/authContext.ts` — authentication context contract and `useAuth()` hook.
+- `frontend/src/features/auth/AuthProvider.tsx` — owns access-token state, session restoration, refresh coordination, and sign-in/sign-out operations.
+- `frontend/src/features/auth/SessionGate.tsx` — displays session-restoration loading and retry states before rendering the application.
 - `frontend/src/features/auth/authService.ts` — credentialed login, refresh, logout, registration, and authenticated profile requests.
 - `frontend/src/features/dashboard/` — dashboard page and system-health presentation.
 - `frontend/src/features/chat/` — basic authenticated chat page.
@@ -99,22 +101,23 @@ Generated dependencies such as `node_modules/`, `dist/`, virtual environments, a
 
 1. `frontend/index.html` provides the `<div id="root">`.
 2. `frontend/src/main.tsx` imports global styles and mounts `app/App.tsx` inside React's `StrictMode`.
-3. `app/App.tsx` restores a session on startup by calling the refresh endpoint, holds the access token in React state, and provides it through `AuthContext`.
-4. The `/` and `/chat` routes render the dashboard and chat page inside `AppLayout`; `/login` and `/register` render their standalone auth pages.
-5. `DashboardPage` includes `SystemHealth`, which uses `useSystemHealth()` to load application and database status in parallel.
-6. `services/api/health.ts` calls `apiGet()` for `/health` and `/health/database`.
-7. The API client uses `VITE_API_BASE_URL`, falling back to `http://localhost:8000`, and rejects non-success HTTP responses.
-8. The health hook tracks loading, results, and errors; successful results are rendered as status badges.
-9. `ChatPage` reads the access token from `AuthContext`, sends messages through `services/api/chat.ts`, and displays replies for the active conversation.
+3. `app/App.tsx` composes `AuthProvider`, `SessionGate`, and the router. `AuthProvider` restores the session on startup, owns the in-memory access token, and provides auth operations through `AuthContext`.
+4. `SessionGate` displays the restoration loading or retry state and renders the router once restoration completes.
+5. The `/` and `/chat` routes render the dashboard and chat page inside `AppLayout`; `/login` and `/register` render their standalone auth pages.
+6. `DashboardPage` includes `SystemHealth`, which uses `useSystemHealth()` to load application and database status in parallel.
+7. `services/api/health.ts` calls `apiGet()` for `/health` and `/health/database`.
+8. The API client uses `VITE_API_BASE_URL`, falling back to `http://localhost:8000`, and rejects non-success HTTP responses.
+9. The health hook tracks loading, results, and errors; successful results are rendered as status badges.
+10. `ChatPage` reads the access token from `AuthContext`, sends messages through `services/api/chat.ts`, and displays replies for the active conversation.
 
-The login page calls `login(email, password)`, calls `getCurrentUser()` for `/users/me` with `Authorization: Bearer <token>`, then stores the short-lived access token in React memory and redirects to the dashboard. Login also sets an HttpOnly refresh-token cookie; the opaque refresh token itself is stored in the database only as a SHA-256 hash. On page load, `App.tsx` calls `/auth/refresh` with credentials to restore the access token before displaying routes. The frontend keeps the access token out of `localStorage`. Protected requests use `authenticatedFetch`, which refreshes and retries once after a `401`. Signing out calls `/auth/logout` to revoke the token family and clear the cookie. The registration page calls `register(email, password)` and links back to sign-in.
+The login page calls `login(email, password)`, calls `getCurrentUser()` for `/users/me` with `Authorization: Bearer <token>`, then stores the short-lived access token in React memory and redirects to the dashboard. Login also sets an HttpOnly refresh-token cookie; the opaque refresh token itself is stored in the database only as a SHA-256 hash. On page load, `AuthProvider` calls `/auth/refresh` with credentials to restore the access token; `SessionGate` waits for that result before displaying routes. The frontend keeps the access token out of `localStorage`. Protected requests use `authenticatedFetch`, which refreshes and retries once after a `401`. Signing out calls `/auth/logout` to revoke the token family and clear the cookie. The registration page calls `register(email, password)` and links back to sign-in.
 
 **Frontend chat scope:** The current milestone is basic authenticated chat. The sidebar links to `/chat`; the page sends messages with the in-memory access token and keeps the active conversation and displayed messages in component state. Later milestones will add conversation loading, render Markdown, and support streaming.
 
 ```text
 index.html
   -> main.tsx
-  -> app/App.tsx
+  -> app/App.tsx -> AuthProvider -> SessionGate
   -> app/router.tsx
       -> / -> AppLayout -> DashboardPage -> SystemHealth
           -> useSystemHealth -> services/api/health.ts
@@ -127,7 +130,7 @@ index.html
       -> /login -> LoginPage -> login(email, password)
           -> GET /users/me with Bearer token
           -> access token in AuthContext -> dashboard
-          -> Sign Out clears token -> /login
+          -> Sign Out revokes refresh session and clears token -> /login
       -> /register -> RegisterPage -> POST /auth/register
 ```
 
