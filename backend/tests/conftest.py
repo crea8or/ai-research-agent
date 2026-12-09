@@ -21,7 +21,7 @@ def test_engine():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-
+    # Note: Do not use SQLModel.metadata.create_all() in production.
     SQLModel.metadata.create_all(engine)
 
     yield engine

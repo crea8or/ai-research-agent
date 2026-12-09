@@ -26,6 +26,18 @@ export function Sidebar() {
         >
           Dashboard
         </NavLink>
+        <NavLink
+          to="/chat"
+          className={({ isActive }) =>
+            `block rounded-lg px-3 py-2 text-sm ${
+              isActive
+                ? "bg-blue-50 font-semibold text-blue-700"
+                : "text-slate-600 hover:bg-slate-50"
+            }`
+          }
+        >
+          Chat
+        </NavLink>
         {accessToken ? (
           <button
             className="block w-full rounded-lg px-3 py-2 text-left text-sm text-slate-600 hover:bg-slate-50"

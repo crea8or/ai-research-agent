@@ -1,11 +1,19 @@
 from fastapi import APIRouter, HTTPException, status
-from pydantic import BaseModel, Field
+from sqlmodel import select
 
 from app.dependencies import CurrentUser, SessionDep
+from app.models.conversation import Conversation
+from app.models.message import Message
 from app.schemas.auth import TokenResponse, UserLogin, UserRegister, UserResponse
+from app.schemas.chat import (
+    ChatRequest,
+    ChatResponse,
+    ConversationResponse,
+    MessageResponse,
+)
 from app.services.auth_service import authenticate_user, register_user
+from app.services.chat_service import chat
 from app.services.health_service import check_database_connection
-from app.services.llm_service import generate_response
 
 router = APIRouter()
 
@@ -76,25 +84,79 @@ def get_profile(user: CurrentUser):
     return user
 
 
-class ChatRequest(BaseModel):
-    prompt: str = Field(min_length=1, max_length=1000)
-
-
-class ChatResponse(BaseModel):
-    response: str
-
-
-# NOTE: This is a basic generation endpoint. Conversation history, prompt
-# templates, streaming, and context management will be added in subsequent
-# iterations.
-# TODO: Require CurrentUser here before exposing this endpoint outside local
-# development.
-@router.post("/ai/generate", response_model=ChatResponse)
-async def generate(data: ChatRequest):
+@router.post("/ai/chat", response_model=ChatResponse)
+async def chat_endpoint(
+    data: ChatRequest,
+    session: SessionDep,
+    user: CurrentUser,
+):
     try:
-        result = await generate_response(data.prompt)
-        return ChatResponse(response=result)
+        conversation_id, response = await chat(
+            session=session,
+            user=user,
+            message=data.message,
+            conversation_id=data.conversation_id,
+        )
+
+        return ChatResponse(
+            conversation_id=conversation_id,
+            response=response,
+        )
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=str(exc),
+        ) from exc
+
     except Exception as exc:
         raise HTTPException(
-            status_code=502, detail="AI model is currently unavailable"
+            status_code=502,
+            detail="AI generation failed",
         ) from exc
+
+
+# Security detail: Both below endpoints enforce conversation ownership.
+# A user cannot retrieve another user's messages by guessing a conversation ID
+@router.get(
+    "/ai/conversations",
+    response_model=list[ConversationResponse],
+)
+def list_conversations(
+    session: SessionDep,
+    user: CurrentUser,
+):
+    return session.exec(
+        select(Conversation)
+        .where(Conversation.user_id == user.id)
+        .order_by(Conversation.created_at.desc())
+    ).all()
+
+
+@router.get(
+    "/ai/conversations/{conversation_id}/messages",
+    response_model=list[MessageResponse],
+)
+def get_conversation_messages(
+    conversation_id: int,
+    session: SessionDep,
+    user: CurrentUser,
+):
+    conversation = session.exec(
+        select(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.user_id == user.id,
+        )
+    ).first()
+
+    if conversation is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Conversation not found",
+        )
+
+    return session.exec(
+        select(Message)
+        .where(Message.conversation_id == conversation_id)
+        .order_by(Message.created_at)
+    ).all()

@@ -6,7 +6,7 @@ Keep this file updated whenever a folder, service, endpoint, data model, externa
 
 ## What this project is
 
-A small full-stack **AI Research & Execution Agent** with application health checks, user registration and JWT authentication, and a basic local-LLM generation endpoint backed by Ollama.
+A small full-stack **AI Research & Execution Agent** with application health checks, user registration and JWT authentication, and basic authenticated chat backed by Ollama.
 
 ```text
 Browser
@@ -18,23 +18,38 @@ FastAPI backend
   └─ HTTP → Ollama
 ```
 
-The project is at the application-foundation stage. User authentication is implemented, and the first local-LLM generation flow is available. Conversation history, prompt templates, streaming, context management, and authenticated AI generation are not implemented yet.
+The project is at the application-foundation stage. User authentication and basic authenticated chat are implemented. The chat supports sending messages in the active conversation; conversation loading, improved token lifecycle, Markdown rendering, and streaming remain future milestones. Prompt templates and context management are also not implemented yet.
+
+Today's implementation is the first working version, not the final production architecture. The following improvements are future work:
+
+| Current implementation | Future improvement |
+| --- | --- |
+| Entire history sent to the LLM | Token-based context management |
+| Basic system prompt | Versioned prompt templates |
+| Synchronous response | Streaming responses |
+| Local Ollama | Pluggable model providers |
+| Basic error handling | Retry, timeout, and observability policies |
+| Basic chat UI | Full conversation management |
+
+**Context-window limitation:** The current conversation-history query has no token budget. Long conversations can eventually exceed the model's context window. Address this in the token and context-management milestone.
 
 ## Folder structure
 
 - `frontend/` — React + TypeScript user interface.
 - `frontend/src/main.tsx` — imports global styles and mounts the React application in `StrictMode`.
 - `frontend/src/app/App.tsx` — provides the React Router configuration to the application.
-- `frontend/src/app/router.tsx` — maps the root route to the application layout and dashboard.
+- `frontend/src/app/router.tsx` — maps the dashboard and chat routes to the application layout, with standalone login and registration routes.
 - `frontend/src/components/layout/` — shared application shell: header, sidebar, and nested route outlet.
 - `frontend/src/components/ui/` — reusable UI primitives such as cards and status badges.
 - `frontend/src/features/auth/` — login and registration pages plus authentication API calls.
 - `frontend/src/features/auth/authContext.ts` — in-memory access-token context shared by login and the app layout.
 - `frontend/src/features/auth/authService.ts` — login, registration, and authenticated profile requests.
 - `frontend/src/features/dashboard/` — dashboard page and system-health presentation.
+- `frontend/src/features/chat/` — basic authenticated chat page.
 - `frontend/src/hooks/useSystemHealth.ts` — loads and tracks backend and database health state.
 - `frontend/src/services/api/` — shared API client and health endpoint functions.
-- `frontend/src/services/api/ai.ts` — frontend helper for POST `/ai/generate` requests.
+- `frontend/src/services/api/chat.ts` — sends authenticated messages to the chat endpoint.
+- `frontend/src/services/api/ai.ts` — legacy helper for `/ai/generate`; that route is no longer registered and this helper is not used by the chat page.
 - `frontend/src/types/api.ts` — TypeScript response types for health endpoints.
 - `frontend/src/index.css` — global styles and Tailwind CSS entry point.
 - `frontend/package.json` — React, React Router, Vite, Tailwind CSS dependencies, and commands.
@@ -45,13 +60,17 @@ The project is at the application-foundation stage. User authentication is imple
 - `backend/app/dependencies.py` — defines the reusable database session dependency and authenticated-user dependency.
 - `backend/app/routes.py` — HTTP endpoint definitions.
 - `backend/app/models/user.py` — SQLModel user table with a unique email column.
+- `backend/app/models/conversation.py` and `backend/app/models/message.py` — persistent conversation ownership and ordered chat messages.
 - `backend/app/schemas/auth.py` — Pydantic request and response schemas for registration and login.
+- `backend/app/schemas/chat.py` — chat request and response schemas, including conversation and message responses.
 - `backend/app/security/auth.py` — password hashing/verification and JWT creation/decoding.
 - `backend/app/services/auth_service.py` — user registration and credential authentication logic.
 - `backend/app/repositories/` — database access operations used by backend services.
 - `backend/app/repositories/user_repository.py` — user lookup by email or ID and user creation; it flushes changes but leaves transaction control to the service.
 - `backend/app/services/health_service.py` — database health-check business logic.
-- `backend/app/services/llm_service.py` — sends prompts to Ollama's `/api/generate` endpoint and returns the generated text.
+- `backend/app/services/chat_service.py` — creates conversations, checks ownership, loads full history, and persists user/assistant messages.
+- `backend/app/services/prompt_service.py` — prepends the current system prompt to the message history sent to the model.
+- `backend/app/services/llm_service.py` — sends structured messages to Ollama's `/api/chat` endpoint and returns the assistant text.
 - `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
 - `backend/app/logging_config.py` — application logging configuration.
 - `backend/app/services/` — service-layer code shared with or reused by routes.
@@ -59,7 +78,8 @@ The project is at the application-foundation stage. User authentication is imple
 - `backend/pyproject.toml` — Ruff line length, Python target version, and lint rules.
 - `backend/tests/conftest.py` — shared pytest fixtures, including an SQLite test database and FastAPI dependency overrides.
 - `backend/tests/unit/` — unit tests for authentication services and security helpers.
-- `backend/tests/integration/` — API tests for authentication and health endpoints.
+- `backend/tests/integration/` — API tests for authentication, health, and chat endpoints.
+- `backend/tests/integration/test_chat.py` — covers authentication, conversation ownership, history forwarding, controlled model errors, and persistence across a simulated application restart.
 - `backend/pytest.ini` — pytest discovery options and `unit`/`integration` markers.
 - `backend/docker-entrypoint.sh` — applies migrations, runs the configured test suite and optional coverage, then starts Uvicorn.
 - `backend/requirements.txt` also includes pytest, pytest-cov, and httpx for backend tests.
@@ -77,13 +97,16 @@ Generated dependencies such as `node_modules/`, `dist/`, virtual environments, a
 1. `frontend/index.html` provides the `<div id="root">`.
 2. `frontend/src/main.tsx` imports global styles and mounts `app/App.tsx` inside React's `StrictMode`.
 3. `app/App.tsx` holds the access token in React state and provides it to routes through `AuthContext`.
-4. The `/` route renders `AppLayout` and the dashboard; `/login` and `/register` render their standalone auth pages.
+4. The `/` and `/chat` routes render the dashboard and chat page inside `AppLayout`; `/login` and `/register` render their standalone auth pages.
 5. `DashboardPage` includes `SystemHealth`, which uses `useSystemHealth()` to load application and database status in parallel.
 6. `services/api/health.ts` calls `apiGet()` for `/health` and `/health/database`.
 7. The API client uses `VITE_API_BASE_URL`, falling back to `http://localhost:8000`, and rejects non-success HTTP responses.
 8. The health hook tracks loading, results, and errors; successful results are rendered as status badges.
+9. `ChatPage` reads the access token from `AuthContext`, sends messages through `services/api/chat.ts`, and displays replies for the active conversation.
 
 The login page calls `login(email, password)`, calls `getCurrentUser()` for `/users/me` with `Authorization: Bearer <token>`, then stores the token in the in-memory context and redirects to the dashboard. The sidebar shows Sign Out while a token is present; signing out clears it and returns to the login page. Tokens are not written to `localStorage`; reloading the page clears the in-memory state. The registration page calls `register(email, password)` and links back to sign-in.
+
+**Frontend chat scope:** The current milestone is basic authenticated chat. The sidebar links to `/chat`; the page sends messages with the in-memory auth token and keeps the active conversation and displayed messages in component state. Later milestones will improve token lifecycle, add conversation loading, render Markdown, and support streaming.
 
 ```text
 index.html
@@ -94,6 +117,10 @@ index.html
           -> useSystemHealth -> services/api/health.ts
           -> GET /health + GET /health/database
           -> health state and status badges
+      -> /chat -> AppLayout -> ChatPage
+          -> access token from AuthContext
+          -> services/api/chat.ts -> POST /ai/chat
+          -> active conversation messages and replies
       -> /login -> LoginPage -> login(email, password)
           -> GET /users/me with Bearer token
           -> access token in AuthContext -> dashboard
@@ -129,7 +156,9 @@ The frontend uses React Router for page routing and Tailwind CSS 4 through the V
 | `POST` | `/auth/register`   | Creates a user account                                        |
 | `POST` | `/auth/login`      | Authenticates credentials and returns a JWT access token      |
 | `GET`  | `/users/me`        | Returns the authenticated user's profile                      |
-| `POST` | `/ai/generate`     | Sends a prompt to Ollama and returns generated text           |
+| `POST` | `/ai/chat`         | Authenticated chat; creates or continues a conversation       |
+| `GET`  | `/ai/conversations` | Lists conversations owned by the authenticated user           |
+| `GET`  | `/ai/conversations/{conversation_id}/messages` | Lists messages if the user owns the conversation |
 
 The basic health endpoint returns:
 
@@ -147,7 +176,11 @@ Registration requests are validated by `schemas/auth.py`; passwords must be 12�
 
 Login looks up the user through `user_repository.py`, verifies the submitted password against its stored hash, and returns a JWT with the user's ID as its subject and a configured expiration. `get_current_user()` in `dependencies.py` reads the Bearer token, validates it, and loads the active user. Missing, invalid, or inactive-user credentials receive `401 Unauthorized`.
 
-The `/ai/generate` endpoint accepts `{ "prompt": "..." }` and delegates to `services/llm_service.py`. The service calls Ollama's `POST /api/generate` API with non-streaming output and the configured model. Ollama connection or model failures are returned as `502 Bad Gateway`. This endpoint is currently unauthenticated and is intended only for local development until it depends on `CurrentUser`.
+`POST /ai/chat` requires `CurrentUser` and accepts a message plus an optional `conversation_id`. Without an ID, `chat_service.py` creates a conversation titled from the first message; with an ID, it verifies the conversation belongs to the caller. A mismatched or unknown ID returns `404`, and missing or invalid authentication returns `401`.
+
+For each request, the chat service loads all stored messages for the conversation, appends the new user message, and sends that history to `llm_service.py`. User messages are stored before model generation and assistant replies are stored after success. The conversation list and message-history endpoints only return data belonging to the authenticated user. The frontend currently keeps the active conversation ID and displayed messages in component state; it does not yet load existing conversations.
+
+`prompt_service.py` prepends a basic system prompt. `llm_service.py` calls Ollama's `POST /api/chat` API with the configured model and `stream: false`; model failures are returned to the caller as the controlled `502 Bad Gateway` response `AI generation failed`. The entire conversation history is currently sent without a token budget, so long conversations may exceed the model's context window.
 
 ```text
 /auth/register -> auth_service.register_user
@@ -169,7 +202,7 @@ Docker Compose reads `.env` for database credentials and URLs.
 1. PostgreSQL starts and runs its readiness health check.
 2. The backend waits for PostgreSQL, applies `alembic upgrade head`, then starts Uvicorn on port `8000` after the backend startup tests described below.
 3. The frontend installs its dependencies and starts Vite on port `5173`.
-4. The browser loads the React application and router; the user can open the dashboard, login, or registration route.
+4. The browser loads the React application and router; the user can open the dashboard, chat, login, or registration route.
 5. The dashboard's `useSystemHealth()` requests `/health` and `/health/database` in parallel through the API client.
 6. `main.py` configures FastAPI and forwards requests to `routes.py`.
 7. `/health/database` asks FastAPI's `SessionDep` dependency for a database session.
@@ -178,7 +211,7 @@ Docker Compose reads `.env` for database credentials and URLs.
 10. JSON status travels back through the API client and health hook to update the dashboard badges.
 11. On `/login`, the frontend posts credentials to `/auth/login`, requests `/users/me` with a Bearer authorization header, then keeps the token in `AuthContext` memory and redirects to the dashboard.
 12. On `/register`, the frontend posts account details to `/auth/register`.
-13. The frontend AI helper posts to `/ai/generate`; the backend forwards the prompt to Ollama through `host.docker.internal:11434` and returns the generated response.
+13. On `/chat`, `ChatPage` sends a message and the in-memory Bearer token to `/ai/chat`; the backend loads and persists conversation messages, prepends the system prompt, then sends the request to Ollama through `host.docker.internal:11434`.
 
 Before Uvicorn starts, the backend entrypoint runs the test suite selected by `TEST_MODE`. When `RUN_COVERAGE=true`, it prints a coverage report. Failed tests prevent Uvicorn from starting.
 
@@ -209,9 +242,14 @@ index.html
        -> AuthContext in App memory -> dashboard -> Sign Out clears token
 /register -> authService.register -> POST /auth/register
 
-/ai/generate -> frontend ai.ts -> POST /ai/generate
-             -> routes.py -> services/llm_service.py
-             -> Ollama /api/generate -> JSON { response: "..." }
+/chat -> ChatPage -> POST /ai/chat (Bearer token, message, optional conversation_id)
+      -> routes.py -> CurrentUser -> services/chat_service.py
+      -> PostgreSQL conversation/message history
+      -> services/prompt_service.py -> services/llm_service.py
+      -> Ollama /api/chat -> JSON { conversation_id, response }
+
+GET /ai/conversations -> current user's conversations
+GET /ai/conversations/{id}/messages -> messages after ownership check
 ```
 
 ## Continuous integration
@@ -245,7 +283,7 @@ Copy `.env.example` to `.env`, then configure:
 - `OLLAMA_BASE_URL` — Ollama API base URL. The default is `http://host.docker.internal:11434`, which lets the Docker backend reach Ollama on the host.
 - `OLLAMA_MODEL` — Ollama model name. The default is `llama3.2:1b`.
 
-Inside Docker, the backend uses host `db` for PostgreSQL and `host.docker.internal` for Ollama. In the browser, the frontend uses `localhost:8000`. Ollama must be running on the host and have the configured model pulled before `/ai/generate` can succeed.
+Inside Docker, the backend uses host `db` for PostgreSQL and `host.docker.internal` for Ollama. In the browser, the frontend uses `localhost:8000`. Ollama must be running on the host and have the configured model pulled before `/ai/chat` can succeed.
 
 ## Services and ports
 
@@ -323,7 +361,17 @@ python -m alembic upgrade head
 
 For local Alembic commands, configure the backend settings and point `DATABASE_URL` at your development database. The Compose hostname `db` is only resolvable inside the Docker network; from the host, use the database's `localhost` port.
 
+For the recommended guided workflow, run this from the repository root in PowerShell after changing a database model:
+
+```powershell
+.\backend\migrate.ps1 -Message "describe schema change"
+```
+
+The helper generates the revision in a one-off Docker Compose backend container, prints the migration file path, and waits for you to review it and type `APPLY`. It then runs `alembic upgrade head` and `alembic current`. If you do not confirm, the migration is generated but not applied. You do not need to run this for ordinary code changes or each time Docker starts.
+
 **Backend migrations in Docker**
+
+The helper above is the recommended option. For a manual workflow with the backend container already running, use:
 
 ```bash
 # Generate a revision only after changing a database model
@@ -349,7 +397,7 @@ docker compose exec backend alembic upgrade head
 docker compose exec backend alembic current
 ```
 
-These commands reported revision `c4fc3b1b222e (head)` when last checked. Duplicate-email rejection and transaction rollback were also verified against PostgreSQL using temporary records, which were cleaned up. A dedicated PostgreSQL integration-test job is not yet part of CI.
+Use `alembic current` to check the revision applied to your database. The current chat schema migration adds the `conversations` and `messages` tables. Duplicate-email rejection and transaction rollback were also verified against PostgreSQL using temporary records, which were cleaned up. A dedicated PostgreSQL integration-test job is not yet part of CI.
 
 **Migration safety:** Never edit a migration that has already been applied in production. Make a new revision for subsequent schema changes, and generate/review migrations against a development database before deploying them.
 
@@ -437,16 +485,17 @@ For `.env`-only changes, `docker compose up -d backend` recreates the backend wi
 13. `backend/app/main.py`
 14. `backend/app/config.py`
 15. `backend/app/routes.py`
-16. `backend/app/schemas/auth.py`
-17. `backend/app/models/user.py`
+16. `backend/app/schemas/auth.py` and `backend/app/schemas/chat.py`
+17. `backend/app/models/user.py`, `conversation.py`, and `message.py`
 18. `backend/app/security/auth.py`
 19. `backend/app/services/auth_service.py`
-20. `backend/app/dependencies.py`
-21. `backend/app/database.py`
-22. `backend/migrations/versions/`
-23. `backend/app/services/health_service.py`
-24. `backend/app/services/llm_service.py`
-25. `frontend/src/services/api/ai.ts`
+20. `backend/app/services/chat_service.py` and `prompt_service.py`
+21. `backend/app/dependencies.py`
+22. `backend/app/database.py`
+23. `backend/migrations/versions/`
+24. `backend/app/services/health_service.py` and `llm_service.py`
+25. `backend/tests/integration/test_chat.py`
+26. `frontend/src/features/chat/ChatPage.tsx` and `frontend/src/services/api/chat.ts`
 
 ## How to maintain this guide
 
