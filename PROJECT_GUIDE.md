@@ -18,20 +18,18 @@ FastAPI backend
   └─ HTTP → Ollama
 ```
 
-The project is at the application-foundation stage. User authentication and basic authenticated chat are implemented. The chat supports sending messages in the active conversation; conversation loading, improved token lifecycle, Markdown rendering, and streaming remain future milestones. Prompt templates and context management are also not implemented yet.
+The project is at the application-foundation stage. User authentication, basic authenticated chat, token-budgeted context-window selection, and token usage tracking are implemented. The chat supports sending messages in the active conversation; conversation loading, improved token lifecycle, Markdown rendering, and streaming remain future milestones. Versioned prompt templates are also not implemented yet.
 
 Today's implementation is the first working version, not the final production architecture. The following improvements are future work:
 
 | Current implementation | Future improvement |
 | --- | --- |
-| Entire history sent to the LLM | Token-based context management |
+| Character-based token estimation (`4` chars/token) & sliding window | Tokenizer-exact counting & conversation summarization |
 | Basic system prompt | Versioned prompt templates |
 | Synchronous response | Streaming responses |
 | Local Ollama | Pluggable model providers |
 | Basic error handling | Retry, timeout, and observability policies |
 | Basic chat UI | Full conversation management |
-
-**Context-window limitation:** The current conversation-history query has no token budget. Long conversations can eventually exceed the model's context window. Address this in the token and context-management milestone.
 
 ## Folder structure
 
@@ -62,22 +60,24 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/models/user.py` — SQLModel user table with a unique email column.
 - `backend/app/models/conversation.py` and `backend/app/models/message.py` — persistent conversation ownership and ordered chat messages.
 - `backend/app/schemas/auth.py` — Pydantic request and response schemas for registration and login.
-- `backend/app/schemas/chat.py` — chat request and response schemas, including conversation and message responses.
+- `backend/app/schemas/chat.py` — chat request and response schemas, including conversation, message, and token-usage fields (`prompt_tokens`, `completion_tokens`, `total_tokens`).
+- `backend/app/schemas/llm.py` — `LLMUsage` and `LLMResult` schemas for Ollama token counts and response content.
 - `backend/app/security/auth.py` — password hashing/verification and JWT creation/decoding.
 - `backend/app/services/auth_service.py` — user registration and credential authentication logic.
 - `backend/app/repositories/` — database access operations used by backend services.
 - `backend/app/repositories/user_repository.py` — user lookup by email or ID and user creation; it flushes changes but leaves transaction control to the service.
 - `backend/app/services/health_service.py` — database health-check business logic.
-- `backend/app/services/chat_service.py` — creates conversations, checks ownership, loads full history, and persists user/assistant messages.
-- `backend/app/services/prompt_service.py` — prepends the current system prompt to the message history sent to the model.
-- `backend/app/services/llm_service.py` — sends structured messages to Ollama's `/api/chat` endpoint and returns the assistant text.
+- `backend/app/services/chat_service.py` — creates conversations, checks ownership, loads stored history, persists user/assistant messages, and returns conversation ID, response, and token usage.
+- `backend/app/services/context_service.py` — estimates token counts (`4` chars/token) and selects the most recent conversation messages that fit within the model's context budget.
+- `backend/app/services/prompt_service.py` — prepends the current system prompt to the selected message history sent to the model.
+- `backend/app/services/llm_service.py` — applies context selection and prompt building, calls Ollama's `/api/chat` endpoint with `num_ctx` and `num_predict` options, and returns an `LLMResult` with assistant text and `LLMUsage`.
 - `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
 - `backend/app/logging_config.py` — application logging configuration.
 - `backend/app/services/` — service-layer code shared with or reused by routes.
 - `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, dotenv, Ruff, and test dependencies.
 - `backend/pyproject.toml` — Ruff line length, Python target version, and lint rules.
 - `backend/tests/conftest.py` — shared pytest fixtures, including an SQLite test database and FastAPI dependency overrides.
-- `backend/tests/unit/` — unit tests for authentication services and security helpers.
+- `backend/tests/unit/` — unit tests for authentication services, security helpers, and context-window selection (`test_context_service.py`).
 - `backend/tests/integration/` — API tests for authentication, health, and chat endpoints.
 - `backend/tests/integration/test_chat.py` — covers authentication, conversation ownership, history forwarding, controlled model errors, and persistence across a simulated application restart.
 - `backend/pytest.ini` — pytest discovery options and `unit`/`integration` markers.
@@ -88,6 +88,7 @@ Today's implementation is the first working version, not the final production ar
 - `docker-compose.yml` — starts the frontend, backend, and database. The backend service also receives test and coverage options and exposes `host.docker.internal` for the Ollama process running on the host.
 - `.github/workflows/ci.yml` — GitHub Actions workflow for backend lint/tests and frontend lint/build checks.
 - `.env.example` — environment/configuration template.
+- `AGENTS.md` — concise repository guidance for coding agents.
 - `README.md` — setup summary and service URLs.
 
 Generated dependencies such as `node_modules/`, `dist/`, virtual environments, and `.env` are excluded from Git.
@@ -178,9 +179,9 @@ Login looks up the user through `user_repository.py`, verifies the submitted pas
 
 `POST /ai/chat` requires `CurrentUser` and accepts a message plus an optional `conversation_id`. Without an ID, `chat_service.py` creates a conversation titled from the first message; with an ID, it verifies the conversation belongs to the caller. A mismatched or unknown ID returns `404`, and missing or invalid authentication returns `401`.
 
-For each request, the chat service loads all stored messages for the conversation, appends the new user message, and sends that history to `llm_service.py`. User messages are stored before model generation and assistant replies are stored after success. The conversation list and message-history endpoints only return data belonging to the authenticated user. The frontend currently keeps the active conversation ID and displayed messages in component state; it does not yet load existing conversations.
+For each request, the chat service loads stored messages for the conversation, appends the new user message, and sends that history to `llm_service.py`. User messages are stored before model generation and assistant replies are stored after success. The conversation list and message-history endpoints only return data belonging to the authenticated user. The frontend currently keeps the active conversation ID and displayed messages in component state; it does not yet load existing conversations.
 
-`prompt_service.py` prepends a basic system prompt. `llm_service.py` calls Ollama's `POST /api/chat` API with the configured model and `stream: false`; model failures are returned to the caller as the controlled `502 Bad Gateway` response `AI generation failed`. The entire conversation history is currently sent without a token budget, so long conversations may exceed the model's context window.
+`llm_service.py` trims the history with `context_service.select_context()`—keeping the most recent messages that fit within the `8192`-token context limit after reserving `1024` output tokens, a `512`-token safety margin, and the estimated system-prompt tokens (`4` characters per token)—and then calls `prompt_service.build_messages()` to prepend the system prompt. It calls Ollama's `POST /api/chat` API with the configured model, `stream: false`, and `options: { "num_ctx": 8192, "num_predict": 1024 }`. From Ollama's response, it extracts `prompt_eval_count` and `eval_count` into `LLMUsage` and returns `LLMResult`. `POST /ai/chat` returns `conversation_id`, `response`, `prompt_tokens`, `completion_tokens`, and `total_tokens`; model failures are returned as the controlled `502 Bad Gateway` response `AI generation failed`.
 
 ```text
 /auth/register -> auth_service.register_user
@@ -245,8 +246,8 @@ index.html
 /chat -> ChatPage -> POST /ai/chat (Bearer token, message, optional conversation_id)
       -> routes.py -> CurrentUser -> services/chat_service.py
       -> PostgreSQL conversation/message history
-      -> services/prompt_service.py -> services/llm_service.py
-      -> Ollama /api/chat -> JSON { conversation_id, response }
+      -> services/llm_service.py -> services/context_service.py -> services/prompt_service.py
+      -> Ollama /api/chat -> JSON { conversation_id, response, prompt_tokens, completion_tokens, total_tokens }
 
 GET /ai/conversations -> current user's conversations
 GET /ai/conversations/{id}/messages -> messages after ownership check
@@ -324,12 +325,6 @@ docker compose exec backend python -m pytest --cov=app --cov-report=term-missing
 ```
 
 **Backend tests (local)**
-git checkout -b test-branch-protection
-git push -u origin test-branch-protection
-
-git add .
-git commit -m "refactor: establish structured backend architecture"
-git push
 
 ```bash
 cd backend
@@ -485,11 +480,11 @@ For `.env`-only changes, `docker compose up -d backend` recreates the backend wi
 13. `backend/app/main.py`
 14. `backend/app/config.py`
 15. `backend/app/routes.py`
-16. `backend/app/schemas/auth.py` and `backend/app/schemas/chat.py`
+16. `backend/app/schemas/auth.py`, `chat.py`, and `llm.py`
 17. `backend/app/models/user.py`, `conversation.py`, and `message.py`
 18. `backend/app/security/auth.py`
 19. `backend/app/services/auth_service.py`
-20. `backend/app/services/chat_service.py` and `prompt_service.py`
+20. `backend/app/services/chat_service.py`, `context_service.py`, and `prompt_service.py`
 21. `backend/app/dependencies.py`
 22. `backend/app/database.py`
 23. `backend/migrations/versions/`

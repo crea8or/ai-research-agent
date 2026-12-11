@@ -16,7 +16,7 @@
 - `python -m ruff check app tests --fix`
 - `python -m ruff format app tests`
 - `python -m ruff check app tests && python -m ruff format --check app tests`
-- Tests use SQLite and override `get_session`; no PostgreSQL, Alembic, or Ollama is needed. Chat tests patch `chat_service.generate_response` (imported by name), not `llm_service.generate_response`.
+- Tests use SQLite and override `get_session`; no PostgreSQL, Alembic, or Ollama is needed. Chat tests patch `chat_service.generate_response` (imported by name, returning `LLMResult`), not `llm_service.generate_response`.
 - New pytest markers must be registered in `pytest.ini`; `--strict-markers` is enabled.
 
 ## Backend conventions
