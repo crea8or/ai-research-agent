@@ -91,7 +91,7 @@ async def chat_endpoint(
     user: CurrentUser,
 ):
     try:
-        conversation_id, response = await chat(
+        conversation_id, response, usage = await chat(
             session=session,
             user=user,
             message=data.message,
@@ -101,6 +101,9 @@ async def chat_endpoint(
         return ChatResponse(
             conversation_id=conversation_id,
             response=response,
+            prompt_tokens=usage.prompt_tokens,
+            completion_tokens=usage.completion_tokens,
+            total_tokens=usage.total_tokens,
         )
 
     except ValueError as exc:

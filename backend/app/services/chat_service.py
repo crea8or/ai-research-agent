@@ -64,8 +64,8 @@ async def chat(
     session.commit()
 
     try:
-        response = await generate_response(history)
-
+        result = await generate_response(history)
+        response = result.content
         assistant_message = Message(
             conversation_id=conversation.id,
             role="assistant",
@@ -75,7 +75,7 @@ async def chat(
         session.add(assistant_message)
         session.commit()
 
-        return conversation.id, response
+        return conversation.id, response, result.usage
 
     except Exception:
         session.rollback()
