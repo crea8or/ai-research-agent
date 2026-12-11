@@ -6,6 +6,7 @@ from sqlmodel import Session, SQLModel, create_engine
 from app.database import get_session
 from app.main import app
 from app.models.conversation import Conversation
+from app.schemas.llm import LLMResult, LLMUsage
 from app.services import chat_service
 
 
@@ -27,7 +28,14 @@ def register_and_login(client, email):
 @pytest.mark.integration
 def test_chat_creates_conversation(client, monkeypatch):
     async def mock_generate_response(history):
-        return "RAG combines retrieval with generation."
+        return LLMResult(
+            content="RAG combines retrieval with generation.",
+            usage=LLMUsage(
+                prompt_tokens=10,
+                completion_tokens=6,
+                total_tokens=16,
+            ),
+        )
 
     monkeypatch.setattr(
         chat_service,
@@ -106,7 +114,14 @@ def test_previous_messages_are_included_in_model_request(
 
     async def mock_generate_response(history):
         model_requests.append(history)
-        return f"Response {len(model_requests)}"
+        return LLMResult(
+            content=f"Response {len(model_requests)}",
+            usage=LLMUsage(
+                prompt_tokens=10,
+                completion_tokens=5,
+                total_tokens=15,
+            ),
+        )
 
     monkeypatch.setattr(
         chat_service,
@@ -190,7 +205,14 @@ def test_conversation_messages_persist_after_application_restart(
     }
 
     async def mock_generate_response(history):
-        return "This answer should persist."
+        return LLMResult(
+            content="This answer should persist.",
+            usage=LLMUsage(
+                prompt_tokens=10,
+                completion_tokens=5,
+                total_tokens=15,
+            ),
+        )
 
     monkeypatch.setattr(
         chat_service,

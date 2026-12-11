@@ -11,6 +11,9 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     conversation_id: int
     response: str
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
 
 
 class MessageResponse(BaseModel):
