@@ -47,4 +47,5 @@
 - Restart for startup changes with `docker compose restart backend`. Recreate the backend after `.env` changes (for example `docker compose up -d --force-recreate backend`); add `--build` for Dockerfile or entrypoint changes.
 - `docker compose down -v` deletes all PostgreSQL data and registered accounts.
 - CI (`.github/workflows/ci.yml`) runs on main pushes and PRs to main: backend migration check + Ruff + pytest; frontend `npm ci`, lint, and build. Feature-branch pushes alone do not trigger it.
+- A CI split into parallel `backend-checks`, `backend-tests`, `backend-postgres` (PostgreSQL migrations + `alembic check`; pytest stays on SQLite), and `frontend-checks` jobs is planned but not implemented. See `PROJECT_GUIDE.md` ("Planned CI split").
 - Optional Ruff pre-commit hook: `git config core.hooksPath .githooks` once per clone (requires local `python -m ruff`). It auto-fixes and blocks the commit until fixes are staged.

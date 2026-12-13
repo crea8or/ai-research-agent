@@ -285,6 +285,15 @@ The `.github/workflows/ci.yml` workflow runs on pushes to `main` and pull reques
 
 Pushing a feature branch by itself does not match the workflow's push filter; opening a pull request targeting `main` runs the checks. The workflow runs checks but does not enforce branch protection by itself. To require successful checks before merging, configure a GitHub branch protection rule or ruleset requiring the **Backend checks** and **Frontend checks** status checks.
 
+**Planned CI split (agreed, not implemented yet):** keep the current single backend job until the pipeline is revisited, then split it into separate parallel jobs:
+
+- `backend-checks` — `ruff check`, `ruff format --check`, and the SQLite migration check (`alembic upgrade head` + `alembic check`).
+- `backend-tests` — `pytest` on SQLite only.
+- `backend-postgres` — a `postgres:16-alpine` service container, then `alembic upgrade head` and `alembic check` against PostgreSQL, optionally preceded by an `alembic downgrade base` → `upgrade head` round-trip to prove reversibility. pytest intentionally stays on SQLite here, so this job validates DDL, foreign keys, column types, and defaults rather than the suite running on PostgreSQL.
+- `frontend-checks` — unchanged (`npm ci`, lint, build).
+
+Companion change for the SQLite suite: enable `PRAGMA foreign_keys=ON` in the test engine so orphan foreign keys (for example a memory whose `user_id` does not exist) fail tests even though SQLite does not enforce them by default. After the split, require the new checks in branch protection; otherwise the additional jobs are advisory only.
+
 ## Configuration
 
 Copy `.env.example` to `.env`, then configure:
