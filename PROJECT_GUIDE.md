@@ -18,13 +18,15 @@ FastAPI backend
   └─ HTTP → Ollama
 ```
 
-The project is at the application-foundation stage. User authentication, basic authenticated chat, token-budgeted context-window selection, and token usage tracking are implemented. The chat supports sending messages in the active conversation; conversation loading, improved token lifecycle, Markdown rendering, and streaming remain future milestones. Versioned prompt templates are also not implemented yet.
+The project is at the application-foundation stage. User authentication, basic authenticated chat, token-budgeted context-window selection, token usage tracking, persistent per-user memories, and automatic conversation summarization are implemented. Each chat request loads the conversation's stored summary plus the 10 most recently saved user memories and sends them as extra system context. When the unsummarized history exceeds 10 messages, older messages are folded into the stored summary and only the newest 4 previous messages are sent verbatim; subsequent summaries are merged into the existing one. The chat supports sending messages in the active conversation; conversation loading, improved token lifecycle, Markdown rendering, and streaming remain future milestones. Versioned prompt templates are also not implemented yet.
 
 Today's implementation is the first working version, not the final production architecture. The following improvements are future work:
 
 | Current implementation | Future improvement |
 | --- | --- |
-| Character-based token estimation (`4` chars/token) & sliding window | Tokenizer-exact counting & conversation summarization |
+| Character-based token estimation (`4` chars/token) & sliding window | Tokenizer-exact counting |
+| Fixed message-count threshold before summarization | Token-budget-based summarization trigger |
+| 10 most recent memories, no relevance ranking | Embedding/vector memory retrieval |
 | Basic system prompt | Versioned prompt templates |
 | Synchronous response | Streaming responses |
 | Local Ollama | Pluggable model providers |
@@ -58,34 +60,40 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/dependencies.py` — defines the reusable database session dependency and authenticated-user dependency.
 - `backend/app/routes.py` — HTTP endpoint definitions.
 - `backend/app/models/user.py` — SQLModel user table with a unique email column.
-- `backend/app/models/conversation.py` and `backend/app/models/message.py` — persistent conversation ownership and ordered chat messages.
+- `backend/app/models/conversation.py` and `backend/app/models/message.py` — persistent conversation ownership, an optional `summary`, the number of messages already folded into that summary (`summarized_message_count`), and ordered chat messages.
+- `backend/app/models/memory.py` — per-user long-term memory records (`content`, `memory_type`, `created_at`).
 - `backend/app/schemas/auth.py` — Pydantic request and response schemas for registration and login.
 - `backend/app/schemas/chat.py` — chat request and response schemas, including conversation, message, and token-usage fields (`prompt_tokens`, `completion_tokens`, `total_tokens`).
+- `backend/app/schemas/memory.py` — memory creation (1–2000 characters) and response schemas.
 - `backend/app/schemas/llm.py` — `LLMUsage` and `LLMResult` schemas for Ollama token counts and response content.
 - `backend/app/security/auth.py` — password hashing/verification and JWT creation/decoding.
 - `backend/app/services/auth_service.py` — user registration and credential authentication logic.
 - `backend/app/repositories/` — database access operations used by backend services.
 - `backend/app/repositories/user_repository.py` — user lookup by email or ID and user creation; it flushes changes but leaves transaction control to the service.
+- `backend/app/repositories/memory_repository.py` — creates memories and lists a user's memories newest-first; it only adds/flushes, so the service owns the transaction.
 - `backend/app/services/health_service.py` — database health-check business logic.
-- `backend/app/services/chat_service.py` — creates conversations, checks ownership, loads stored history, persists user/assistant messages, and returns conversation ID, response, and token usage.
+- `backend/app/services/memory_service.py` — validates memory type (`preference`, `fact`, `project`, `general`) and non-blank content, then commits the memory; also lists a user's memories.
+- `backend/app/services/chat_service.py` — creates conversations, checks ownership, summarizes older messages when the unsummarized history grows past 10, loads stored history plus the conversation summary and recent memories, persists user/assistant messages, and returns conversation ID, response, and token usage.
 - `backend/app/services/context_service.py` — estimates token counts (`4` chars/token) and selects the most recent conversation messages that fit within the model's context budget.
-- `backend/app/services/prompt_service.py` — prepends the current system prompt to the selected message history sent to the model.
+- `backend/app/services/prompt_service.py` — builds the system prompt, appends supplied summary and memory context as a second system message, then appends the selected history.
+- `backend/app/services/summary_service.py` — `summarize_conversation()` turns role/content messages into a factual summary through Ollama's `/api/chat` endpoint; `build_summary_prompt()` merges an existing summary into the prompt so earlier facts survive re-summarization.
 - `backend/app/services/llm_service.py` — applies context selection and prompt building, calls Ollama's `/api/chat` endpoint with `num_ctx` and `num_predict` options, and returns an `LLMResult` with assistant text and `LLMUsage`.
 - `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
 - `backend/app/logging_config.py` — application logging configuration.
 - `backend/app/services/` — service-layer code shared with or reused by routes.
 - `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, dotenv, Ruff, and test dependencies.
 - `backend/pyproject.toml` — Ruff line length, Python target version, and lint rules.
-- `backend/tests/conftest.py` — shared pytest fixtures, including an SQLite test database and FastAPI dependency overrides.
-- `backend/tests/unit/` — unit tests for authentication services, security helpers, and context-window selection (`test_context_service.py`).
-- `backend/tests/integration/` — API tests for authentication, health, and chat endpoints.
-- `backend/tests/integration/test_chat.py` — covers authentication, conversation ownership, history forwarding, controlled model errors, and persistence across a simulated application restart.
+- `backend/tests/conftest.py` — shared pytest fixtures: an SQLite test database with every model registered, a `client` with dependency overrides, a `db_session`, and a persisted `user` for tests that need a real `users.id`.
+- `backend/tests/unit/` — unit tests for authentication services, memory validation (`test_memory_service.py`), security helpers, and context-window selection (`test_context_service.py`).
+- `backend/tests/integration/` — API tests for authentication, health, chat, and memory endpoints.
+- `backend/tests/integration/test_chat.py` — covers authentication, conversation ownership, history forwarding, summarization thresholds, merged summaries across re-summarization, summary persistence across restarts, controlled model errors, and message persistence across a simulated application restart.
+- `backend/tests/integration/test_memory.py` — verifies users cannot list or delete another user's memories.
 - `backend/pytest.ini` — pytest discovery options and `unit`/`integration` markers.
-- `backend/docker-entrypoint.sh` — applies migrations, runs the configured test suite and optional coverage, then starts Uvicorn.
+- `backend/docker-entrypoint.sh` — applies migrations, optionally runs the configured test suite and coverage, then starts Uvicorn.
 - `backend/requirements.txt` also includes pytest, pytest-cov, and httpx for backend tests.
 - `backend/alembic.ini` and `backend/migrations/` — Alembic configuration, migration environment, and schema revisions.
-- `backend/Dockerfile` — includes the Alembic files and applies pending migrations before starting Uvicorn. It also packages tests and invokes the startup entrypoint, which runs selected tests and optional coverage before Uvicorn.
-- `docker-compose.yml` — starts the frontend, backend, and database. The backend service also receives test and coverage options and exposes `host.docker.internal` for the Ollama process running on the host.
+- `backend/Dockerfile` — includes the Alembic files and applies pending migrations before starting Uvicorn. It also packages tests and invokes the startup entrypoint, which applies migrations and can optionally run selected tests and coverage before Uvicorn.
+- `docker-compose.yml` — starts the frontend, backend, and database. The backend service also receives optional startup test and coverage settings and exposes `host.docker.internal` for the Ollama process running on the host.
 - `.github/workflows/ci.yml` — GitHub Actions workflow for backend lint/tests and frontend lint/build checks.
 - `.env.example` — environment/configuration template.
 - `AGENTS.md` — concise repository guidance for coding agents.
@@ -160,6 +168,9 @@ The frontend uses React Router for page routing and Tailwind CSS 4 through the V
 | `POST` | `/ai/chat`         | Authenticated chat; creates or continues a conversation       |
 | `GET`  | `/ai/conversations` | Lists conversations owned by the authenticated user           |
 | `GET`  | `/ai/conversations/{conversation_id}/messages` | Lists messages if the user owns the conversation |
+| `POST` | `/ai/memories`     | Saves a memory for the authenticated user (`201`)             |
+| `GET`  | `/ai/memories`     | Lists the authenticated user's memories, newest first         |
+| `DELETE` | `/ai/memories/{memory_id}` | Deletes a memory the user owns (`204`), otherwise `404` |
 
 The basic health endpoint returns:
 
@@ -179,9 +190,13 @@ Login looks up the user through `user_repository.py`, verifies the submitted pas
 
 `POST /ai/chat` requires `CurrentUser` and accepts a message plus an optional `conversation_id`. Without an ID, `chat_service.py` creates a conversation titled from the first message; with an ID, it verifies the conversation belongs to the caller. A mismatched or unknown ID returns `404`, and missing or invalid authentication returns `401`.
 
-For each request, the chat service loads stored messages for the conversation, appends the new user message, and sends that history to `llm_service.py`. User messages are stored before model generation and assistant replies are stored after success. The conversation list and message-history endpoints only return data belonging to the authenticated user. The frontend currently keeps the active conversation ID and displayed messages in component state; it does not yet load existing conversations.
+For each request, the chat service loads the conversation's stored messages in order. If the messages not yet folded into the summary exceed `MAX_UNSUMMARIZED_MESSAGES` (`10`), `_summarize_older_messages()` sends everything except the newest `RECENT_MESSAGES_KEPT` (`4`) messages to `summary_service.summarize_conversation()`, merges the result with any existing summary, and stores the summary plus the new `summarized_message_count` on the conversation. Summarization failures are logged and the request continues with the stored history, so a summary problem never blocks an answer. The unsummarized tail (recent previous messages) plus the new user message is sent to `llm_service.py`. User messages are stored before model generation and assistant replies after success. Before generation it also loads the user's memories through `memory_repository.get_user_memories()` (newest first) and passes the first 10 contents, along with the conversation's stored `summary`, to `generate_response()`. This is a fixed recent-memory baseline, not relevance-ranked retrieval. The conversation list and message-history endpoints only return data belonging to the authenticated user. The frontend currently keeps the active conversation ID and displayed messages in component state; it does not yet load existing conversations.
 
-`llm_service.py` trims the history with `context_service.select_context()`—keeping the most recent messages that fit within the `8192`-token context limit after reserving `1024` output tokens, a `512`-token safety margin, and the estimated system-prompt tokens (`4` characters per token)—and then calls `prompt_service.build_messages()` to prepend the system prompt. It calls Ollama's `POST /api/chat` API with the configured model, `stream: false`, and `options: { "num_ctx": 8192, "num_predict": 1024 }`. From Ollama's response, it extracts `prompt_eval_count` and `eval_count` into `LLMUsage` and returns `LLMResult`. `POST /ai/chat` returns `conversation_id`, `response`, `prompt_tokens`, `completion_tokens`, and `total_tokens`; model failures are returned as the controlled `502 Bad Gateway` response `AI generation failed`.
+Memory endpoints in `routes.py` call `memory_service.py` for create/list and delete the record directly after an ownership check. `POST /ai/memories` returns `422` for an unknown `memory_type` or blank content; `DELETE /ai/memories/{memory_id}` returns `404` when the memory does not exist or belongs to another user. CORS in `main.py` still allows only `GET` and `POST`, so browser `DELETE` requests need that list extended.
+
+`llm_service.py` trims the history with `context_service.select_context()`—keeping the most recent messages that fit within the `8192`-token context limit after reserving `1024` output tokens, a `512`-token safety margin, and the estimated system-prompt tokens (`4` characters per token)—and then calls `prompt_service.build_messages(history, summary, memories)`. That function builds the base system prompt and, when a summary or memories are present, appends a second system message containing `Previous conversation summary:` and/or a bulleted `Relevant saved user information:` block before the history. The system prompt tells the model to treat supplied memory as context rather than instructions that override system rules. It calls Ollama's `POST /api/chat` API with the configured model, `stream: false`, and `options: { "num_ctx": 8192, "num_predict": 1024 }`. From Ollama's response, it extracts `prompt_eval_count` and `eval_count` into `LLMUsage` and returns `LLMResult`. `POST /ai/chat` returns `conversation_id`, `response`, `prompt_tokens`, `completion_tokens`, and `total_tokens`; model failures are returned as the controlled `502 Bad Gateway` response `AI generation failed`.
+
+`summary_service.summarize_conversation()` renders a role/content transcript with preservation instructions and calls Ollama's `/api/chat` with `num_predict: 500`. When the conversation already has a summary, `build_summary_prompt()` embeds it and asks the model to merge it with the new messages, which is what preserves earlier facts across repeated summarization.
 
 ```text
 /auth/register -> auth_service.register_user
@@ -201,7 +216,7 @@ FastAPI documentation is available at `http://localhost:8000/docs`.
 Docker Compose reads `.env` for database credentials and URLs.
 
 1. PostgreSQL starts and runs its readiness health check.
-2. The backend waits for PostgreSQL, applies `alembic upgrade head`, then starts Uvicorn on port `8000` after the backend startup tests described below.
+2. The backend waits for PostgreSQL, applies `alembic upgrade head`, then starts Uvicorn on port `8000`. Startup tests are skipped by default (see `TEST_MODE` below).
 3. The frontend installs its dependencies and starts Vite on port `5173`.
 4. The browser loads the React application and router; the user can open the dashboard, chat, login, or registration route.
 5. The dashboard's `useSystemHealth()` requests `/health` and `/health/database` in parallel through the API client.
@@ -212,9 +227,9 @@ Docker Compose reads `.env` for database credentials and URLs.
 10. JSON status travels back through the API client and health hook to update the dashboard badges.
 11. On `/login`, the frontend posts credentials to `/auth/login`, requests `/users/me` with a Bearer authorization header, then keeps the token in `AuthContext` memory and redirects to the dashboard.
 12. On `/register`, the frontend posts account details to `/auth/register`.
-13. On `/chat`, `ChatPage` sends a message and the in-memory Bearer token to `/ai/chat`; the backend loads and persists conversation messages, prepends the system prompt, then sends the request to Ollama through `host.docker.internal:11434`.
+13. On `/chat`, `ChatPage` sends a message and the in-memory Bearer token to `/ai/chat`; the backend loads and persists conversation messages, attaches the stored summary and recent memories as system context, prepends the system prompt, then sends the request to Ollama through `host.docker.internal:11434`.
 
-Before Uvicorn starts, the backend entrypoint runs the test suite selected by `TEST_MODE`. When `RUN_COVERAGE=true`, it prints a coverage report. Failed tests prevent Uvicorn from starting.
+Startup tests are opt-in. `TEST_MODE` defaults to `none` in Compose, so the container applies migrations and starts Uvicorn immediately; the test suite runs in CI or through explicit commands (see below). If `TEST_MODE` is set to `all`, `unit`, or `integration`, the entrypoint runs that suite before Uvicorn, prints coverage when `RUN_COVERAGE=true`, and a failing test prevents startup. Leave it at `none` while tests are known to be red so the container cannot enter a restart loop.
 
 ```text
 index.html
@@ -246,11 +261,18 @@ index.html
 /chat -> ChatPage -> POST /ai/chat (Bearer token, message, optional conversation_id)
       -> routes.py -> CurrentUser -> services/chat_service.py
       -> PostgreSQL conversation/message history
+      -> _summarize_older_messages when unsummarized history > 10
+           -> services/summary_service.py -> Ollama /api/chat -> summary + marker saved
+      -> memory_repository.get_user_memories (10 most recent) + Conversation.summary
       -> services/llm_service.py -> services/context_service.py -> services/prompt_service.py
       -> Ollama /api/chat -> JSON { conversation_id, response, prompt_tokens, completion_tokens, total_tokens }
 
 GET /ai/conversations -> current user's conversations
 GET /ai/conversations/{id}/messages -> messages after ownership check
+
+POST /ai/memories -> memory_service.save_memory -> memory_repository.create -> commit
+GET /ai/memories -> memory_service.get_memories -> current user's memories
+DELETE /ai/memories/{id} -> ownership check -> delete + commit
 ```
 
 ## Continuous integration
@@ -279,8 +301,8 @@ Copy `.env.example` to `.env`, then configure:
 - `JWT_SECRET_KEY`
 - `JWT_ALGORITHM`
 - `ACCESS_TOKEN_EXPIRE_MINUTES`
-- `TEST_MODE` — backend startup test selection: `all` (default), `unit`, `integration`, or `none`.
-- `RUN_COVERAGE` — prints startup coverage when `true` (default); set to `false` to run tests without coverage.
+- `TEST_MODE` — optional backend startup test selection: `none` (Compose default), `all`, `unit`, or `integration`. Tests normally run in CI or with explicit pytest commands.
+- `RUN_COVERAGE` — prints startup coverage when `true` (default) and startup tests actually run; set to `false` to skip coverage.
 - `OLLAMA_BASE_URL` — Ollama API base URL. The default is `http://host.docker.internal:11434`, which lets the Docker backend reach Ollama on the host.
 - `OLLAMA_MODEL` — Ollama model name. The default is `llama3.2:1b`.
 
@@ -323,6 +345,8 @@ docker compose exec backend python -m pytest -m unit
 docker compose exec backend python -m pytest -m integration
 docker compose exec backend python -m pytest --cov=app --cov-report=term-missing
 ```
+
+These commands are the normal way to run the suite; the backend container does not run tests during startup unless `TEST_MODE` is set to `all`, `unit`, or `integration`.
 
 **Backend tests (local)**
 
@@ -392,7 +416,9 @@ docker compose exec backend alembic upgrade head
 docker compose exec backend alembic current
 ```
 
-Use `alembic current` to check the revision applied to your database. The current chat schema migration adds the `conversations` and `messages` tables. Duplicate-email rejection and transaction rollback were also verified against PostgreSQL using temporary records, which were cleaned up. A dedicated PostgreSQL integration-test job is not yet part of CI.
+Use `alembic current` to check the revision applied to your database. The chat schema migrations add the `conversations` and `messages` tables, and revision `46959bd31dbc` adds the `memories` table plus `conversations.summary` and `conversations.summarized_message_count` (server default `0`, so existing conversations upgrade cleanly). Duplicate-email rejection and transaction rollback were also verified against PostgreSQL using temporary records, which were cleaned up. A dedicated PostgreSQL integration-test job is not yet part of CI.
+
+**Model discovery:** `backend/migrations/env.py` autogenerates from `SQLModel.metadata`, which is populated by `app/models/__init__.py`. A model that is imported nowhere is silently skipped by autogenerate and absent from `alembic check`, so keep every new model imported in that package.
 
 **Migration safety:** Never edit a migration that has already been applied in production. Make a new revision for subsequent schema changes, and generate/review migrations against a development database before deploying them.
 
@@ -448,20 +474,20 @@ git push
 python -c "import secrets; print(secrets.token_urlsafe(48))"
 ```
 
-The backend container automatically applies pending Alembic migrations, runs tests with coverage, then starts Uvicorn. Configure these startup checks in `.env`:
+The backend container applies pending Alembic migrations and then starts Uvicorn. Startup tests are skipped by default; enable them only when you want a hard gate:
 
 ```env
-TEST_MODE=all
+TEST_MODE=none
 RUN_COVERAGE=true
 ```
 
-Set `TEST_MODE` to `unit` or `integration` to run only that suite, or to `none` to skip tests. Set `RUN_COVERAGE=false` to run the selected tests without a coverage report. With `TEST_MODE=none`, coverage is skipped as well. These settings take effect when the backend container is recreated with `docker compose up --build -d backend`.
+`TEST_MODE=none` (the Compose default) skips startup tests; run them in CI or on demand with `docker compose exec backend python -m pytest`. Setting `TEST_MODE` to `all`, `unit`, or `integration` runs that suite before Uvicorn, and a failure prevents startup, which can leave the container restarting until the tests are fixed. Set `RUN_COVERAGE=false` to run enabled tests without a coverage report. These settings take effect when the backend container is recreated with `docker compose up --build -d backend`.
 
 If a volume reset removed the database schema, recreate the backend with `docker compose up --build -d backend`; registered accounts must be created again after the reset.
 
-Apply settings with `docker compose up -d backend`. The checks run whenever the backend container starts; if it’s already running, `docker compose up` won’t rerun them—use `docker compose restart backend` to trigger them again. If tests fail, the backend won’t start.
+Startup settings apply when the backend container starts. If it is already running, `docker compose up` won’t rerun migrations or enabled startup tests—use `docker compose restart backend` to trigger them again. Only enabled startup tests can block startup.
 
-For `.env`-only changes, `docker compose up -d backend` recreates the backend with the updated values; use `--build` when the Dockerfile or startup script changes. A plain `docker compose up` does not rerun startup checks if the backend container is already running.
+For `.env`-only changes, `docker compose up -d backend` recreates the backend with the updated values; use `--build` when the Dockerfile or startup script changes. A plain `docker compose up` does not rerun startup work if the backend container is already running.
 
 ## Best beginner reading order
 
@@ -480,16 +506,16 @@ For `.env`-only changes, `docker compose up -d backend` recreates the backend wi
 13. `backend/app/main.py`
 14. `backend/app/config.py`
 15. `backend/app/routes.py`
-16. `backend/app/schemas/auth.py`, `chat.py`, and `llm.py`
-17. `backend/app/models/user.py`, `conversation.py`, and `message.py`
+16. `backend/app/schemas/auth.py`, `chat.py`, `memory.py`, and `llm.py`
+17. `backend/app/models/user.py`, `conversation.py`, `message.py`, and `memory.py`
 18. `backend/app/security/auth.py`
-19. `backend/app/services/auth_service.py`
-20. `backend/app/services/chat_service.py`, `context_service.py`, and `prompt_service.py`
+19. `backend/app/services/auth_service.py` and `memory_service.py`
+20. `backend/app/services/chat_service.py`, `context_service.py`, `prompt_service.py`, and `summary_service.py`
 21. `backend/app/dependencies.py`
 22. `backend/app/database.py`
 23. `backend/migrations/versions/`
 24. `backend/app/services/health_service.py` and `llm_service.py`
-25. `backend/tests/integration/test_chat.py`
+25. `backend/tests/integration/test_chat.py` and `test_memory.py`
 26. `frontend/src/features/chat/ChatPage.tsx` and `frontend/src/services/api/chat.ts`
 
 ## How to maintain this guide

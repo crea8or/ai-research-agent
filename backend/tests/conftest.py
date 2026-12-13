@@ -13,8 +13,8 @@ def pytest_configure():
 
 @pytest.fixture
 def test_engine():
-    # Import the model so SQLModel registers its table.
-    from app.models.user import User  # noqa: F401
+    # Import the package so SQLModel registers every model table, including memories.
+    import app.models  # noqa: F401
 
     engine = create_engine(
         "sqlite://",
@@ -51,3 +51,18 @@ def client(test_engine):
 def db_session(test_engine):
     with Session(test_engine) as session:
         yield session
+
+
+@pytest.fixture
+def user(db_session):
+    from app.models.user import User
+
+    fixture_user = User(
+        email="fixture-user@example.com",
+        hashed_password="pytest-only-hashed-password",
+    )
+    db_session.add(fixture_user)
+    db_session.commit()
+    db_session.refresh(fixture_user)
+
+    return fixture_user

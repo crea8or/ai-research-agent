@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import Column, DateTime, String, Text
+from sqlalchemy import Column, DateTime, Integer, String, Text
 from sqlmodel import Field, SQLModel
 
 
@@ -22,6 +22,11 @@ class Conversation(SQLModel, table=True):
     summary: str | None = Field(
         default=None,
         sa_column=Column(Text, nullable=True),
+    )
+
+    summarized_message_count: int = Field(
+        default=0,
+        sa_column=Column(Integer, nullable=False, server_default="0"),
     )
 
     created_at: datetime = Field(

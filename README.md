@@ -42,7 +42,24 @@ using open-source technologies.
 - API Documentation: http://localhost:8000/docs
 - Database: localhost:5432
 
+## Tests
+
+Backend tests do not run during container startup by default. Run them in CI or on demand:
+
+```bash
+docker compose exec backend python -m pytest
+```
+
+To make startup tests a hard gate instead, set `TEST_MODE=all` (or `unit`/`integration`) in `.env`; a failing test then prevents the backend from starting. Local runs use SQLite and do not need PostgreSQL or Ollama:
+
+```bash
+cd backend
+python -m pytest
+```
+
 ## Project Status
 
-Day 1: Application foundation and authentication.
-Local Ollama text generation endpoint and Docker host integration.
+- Application foundation, health checks, and JWT authentication.
+- Persistent AI chat backed by local Ollama, with token-budgeted context and token usage tracking.
+- Per-user long-term memories injected into chat prompts.
+- Automatic conversation summarization that preserves earlier facts.

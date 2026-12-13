@@ -9,11 +9,17 @@ from app.models.conversation import Conversation
 from app.schemas.llm import LLMResult, LLMUsage
 from app.services import chat_service
 
+PASSWORD = "StrongPassword123!"
+
+# Two messages are stored per turn, so the seventh turn crosses the
+# MAX_UNSUMMARIZED_MESSAGES threshold in chat_service.
+CHAT_TURNS_UNTIL_SUMMARY = 7
+
 
 def register_and_login(client, email):
     credentials = {
         "email": email,
-        "password": "StrongPassword123!",
+        "password": PASSWORD,
     }
 
     registration = client.post("/auth/register", json=credentials)
@@ -25,17 +31,34 @@ def register_and_login(client, email):
     return registration.json()["id"], login.json()["access_token"]
 
 
+def post_chat(client, token, message, conversation_id=None):
+    payload = {"message": message}
+
+    if conversation_id is not None:
+        payload["conversation_id"] = conversation_id
+
+    return client.post(
+        "/ai/chat",
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+    )
+
+
+def llm_result(content):
+    return LLMResult(
+        content=content,
+        usage=LLMUsage(
+            prompt_tokens=10,
+            completion_tokens=5,
+            total_tokens=15,
+        ),
+    )
+
+
 @pytest.mark.integration
 def test_chat_creates_conversation(client, monkeypatch):
-    async def mock_generate_response(history):
-        return LLMResult(
-            content="RAG combines retrieval with generation.",
-            usage=LLMUsage(
-                prompt_tokens=10,
-                completion_tokens=6,
-                total_tokens=16,
-            ),
-        )
+    async def mock_generate_response(history, summary=None, memories=None):
+        return llm_result("RAG combines retrieval with generation.")
 
     monkeypatch.setattr(
         chat_service,
@@ -44,11 +67,7 @@ def test_chat_creates_conversation(client, monkeypatch):
     )
     _, token = register_and_login(client, "chat@example.com")
 
-    response = client.post(
-        "/ai/chat",
-        headers={"Authorization": f"Bearer {token}"},
-        json={"message": "Explain RAG"},
-    )
+    response = post_chat(client, token, "Explain RAG")
 
     assert response.status_code == 200
     assert response.json()["response"] == ("RAG combines retrieval with generation.")
@@ -112,16 +131,9 @@ def test_previous_messages_are_included_in_model_request(
 ):
     model_requests = []
 
-    async def mock_generate_response(history):
+    async def mock_generate_response(history, summary=None, memories=None):
         model_requests.append(history)
-        return LLMResult(
-            content=f"Response {len(model_requests)}",
-            usage=LLMUsage(
-                prompt_tokens=10,
-                completion_tokens=5,
-                total_tokens=15,
-            ),
-        )
+        return llm_result(f"Response {len(model_requests)}")
 
     monkeypatch.setattr(
         chat_service,
@@ -129,20 +141,13 @@ def test_previous_messages_are_included_in_model_request(
         mock_generate_response,
     )
     _, token = register_and_login(client, "history@example.com")
-    headers = {"Authorization": f"Bearer {token}"}
 
-    first_response = client.post(
-        "/ai/chat",
-        headers=headers,
-        json={"message": "First question"},
-    )
-    second_response = client.post(
-        "/ai/chat",
-        headers=headers,
-        json={
-            "conversation_id": first_response.json()["conversation_id"],
-            "message": "Follow-up question",
-        },
+    first_response = post_chat(client, token, "First question")
+    second_response = post_chat(
+        client,
+        token,
+        "Follow-up question",
+        first_response.json()["conversation_id"],
     )
 
     assert first_response.status_code == 200
@@ -156,7 +161,7 @@ def test_previous_messages_are_included_in_model_request(
 
 @pytest.mark.integration
 def test_ollama_failure_returns_controlled_error(client, monkeypatch):
-    async def fail_to_generate(history):
+    async def fail_to_generate(history, summary=None, memories=None):
         raise RuntimeError("internal Ollama connection details")
 
     monkeypatch.setattr(
@@ -166,14 +171,182 @@ def test_ollama_failure_returns_controlled_error(client, monkeypatch):
     )
     _, token = register_and_login(client, "ollama-error@example.com")
 
-    response = client.post(
-        "/ai/chat",
-        headers={"Authorization": f"Bearer {token}"},
-        json={"message": "Explain RAG"},
-    )
+    response = post_chat(client, token, "Explain RAG")
 
     assert response.status_code == 502
     assert response.json() == {"detail": "AI generation failed"}
+
+
+@pytest.mark.integration
+def test_older_messages_are_excluded_after_summarization(client, monkeypatch):
+    model_requests = []
+
+    async def mock_generate_response(history, summary=None, memories=None):
+        model_requests.append({"history": history, "summary": summary})
+        return llm_result(f"Response {len(model_requests)}")
+
+    async def mock_summarize_conversation(messages, previous_summary=None):
+        return "Summary of earlier turns"
+
+    monkeypatch.setattr(
+        chat_service,
+        "generate_response",
+        mock_generate_response,
+    )
+    monkeypatch.setattr(
+        chat_service,
+        "summarize_conversation",
+        mock_summarize_conversation,
+    )
+    _, token = register_and_login(client, "summarized@example.com")
+
+    conversation_id = None
+
+    for turn in range(1, CHAT_TURNS_UNTIL_SUMMARY + 1):
+        response = post_chat(client, token, f"Question {turn}", conversation_id)
+        assert response.status_code == 200
+        conversation_id = response.json()["conversation_id"]
+
+    assert model_requests[-1]["summary"] == "Summary of earlier turns"
+    assert model_requests[-1]["history"] == [
+        {"role": "user", "content": "Question 5"},
+        {"role": "assistant", "content": "Response 5"},
+        {"role": "user", "content": "Question 6"},
+        {"role": "assistant", "content": "Response 6"},
+        {"role": "user", "content": "Question 7"},
+    ]
+
+
+@pytest.mark.integration
+def test_previous_summaries_are_preserved_during_resummarization(
+    client,
+    monkeypatch,
+):
+    summary_requests = []
+    model_requests = []
+
+    async def mock_generate_response(history, summary=None, memories=None):
+        model_requests.append({"summary": summary})
+        return llm_result("Answer")
+
+    async def mock_summarize_conversation(messages, previous_summary=None):
+        summary_requests.append(
+            {"messages": messages, "previous_summary": previous_summary}
+        )
+        return f"Summary {len(summary_requests)}"
+
+    monkeypatch.setattr(
+        chat_service,
+        "generate_response",
+        mock_generate_response,
+    )
+    monkeypatch.setattr(
+        chat_service,
+        "summarize_conversation",
+        mock_summarize_conversation,
+    )
+    _, token = register_and_login(client, "resummarize@example.com")
+
+    conversation_id = None
+
+    for turn in range(1, 12):
+        response = post_chat(client, token, f"Question {turn}", conversation_id)
+        assert response.status_code == 200
+        conversation_id = response.json()["conversation_id"]
+
+    assert summary_requests[0]["previous_summary"] is None
+    assert summary_requests[1]["previous_summary"] == "Summary 1"
+    assert summary_requests[1]["messages"][0] == {
+        "role": "user",
+        "content": "Question 5",
+    }
+    assert model_requests[-1]["summary"] == "Summary 2"
+
+
+@pytest.mark.integration
+def test_conversation_summary_survives_application_restart(
+    tmp_path,
+    monkeypatch,
+):
+    database_url = URL.create(
+        "sqlite",
+        database=str(tmp_path / "summary.db"),
+    )
+    engine = create_engine(
+        database_url,
+        connect_args={"check_same_thread": False},
+    )
+    SQLModel.metadata.create_all(engine)
+
+    def override_get_session():
+        with Session(engine) as session:
+            yield session
+
+    app.dependency_overrides[get_session] = override_get_session
+
+    summaries = []
+
+    async def mock_generate_response(history, summary=None, memories=None):
+        summaries.append(summary)
+        return llm_result("This answer should persist.")
+
+    async def mock_summarize_conversation(messages, previous_summary=None):
+        return "Persisted summary"
+
+    monkeypatch.setattr(
+        chat_service,
+        "generate_response",
+        mock_generate_response,
+    )
+    monkeypatch.setattr(
+        chat_service,
+        "summarize_conversation",
+        mock_summarize_conversation,
+    )
+
+    credentials = {
+        "email": "summary@example.com",
+        "password": PASSWORD,
+    }
+
+    try:
+        with TestClient(app) as initial_client:
+            registration = initial_client.post(
+                "/auth/register",
+                json=credentials,
+            )
+            assert registration.status_code == 201
+
+            login = initial_client.post("/auth/login", json=credentials)
+            token = login.json()["access_token"]
+
+            conversation_id = None
+
+            for turn in range(1, CHAT_TURNS_UNTIL_SUMMARY + 1):
+                response = post_chat(
+                    initial_client, token, f"Question {turn}", conversation_id
+                )
+                assert response.status_code == 200
+                conversation_id = response.json()["conversation_id"]
+
+        engine.dispose()
+        engine = create_engine(
+            database_url,
+            connect_args={"check_same_thread": False},
+        )
+
+        with TestClient(app) as restarted_client:
+            login = restarted_client.post("/auth/login", json=credentials)
+            token = login.json()["access_token"]
+            response = post_chat(
+                restarted_client, token, "After restart", conversation_id
+            )
+
+        assert response.status_code == 200
+        assert summaries[-1] == "Persisted summary"
+    finally:
+        app.dependency_overrides.pop(get_session, None)
+        engine.dispose()
 
 
 @pytest.mark.integration
@@ -181,8 +354,6 @@ def test_conversation_messages_persist_after_application_restart(
     tmp_path,
     monkeypatch,
 ):
-    from app.models.user import User  # noqa: F401
-
     database_url = URL.create(
         "sqlite",
         database=str(tmp_path / "chat.db"),
@@ -201,18 +372,11 @@ def test_conversation_messages_persist_after_application_restart(
 
     credentials = {
         "email": "persistent@example.com",
-        "password": "StrongPassword123!",
+        "password": PASSWORD,
     }
 
-    async def mock_generate_response(history):
-        return LLMResult(
-            content="This answer should persist.",
-            usage=LLMUsage(
-                prompt_tokens=10,
-                completion_tokens=5,
-                total_tokens=15,
-            ),
-        )
+    async def mock_generate_response(history, summary=None, memories=None):
+        return llm_result("This answer should persist.")
 
     monkeypatch.setattr(
         chat_service,
@@ -230,10 +394,8 @@ def test_conversation_messages_persist_after_application_restart(
 
             login = initial_client.post("/auth/login", json=credentials)
             token = login.json()["access_token"]
-            chat_response = initial_client.post(
-                "/ai/chat",
-                headers={"Authorization": f"Bearer {token}"},
-                json={"message": "Remember this conversation"},
+            chat_response = post_chat(
+                initial_client, token, "Remember this conversation"
             )
             assert chat_response.status_code == 200
             conversation_id = chat_response.json()["conversation_id"]
