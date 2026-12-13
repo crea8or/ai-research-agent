@@ -3,6 +3,7 @@ from sqlmodel import select
 
 from app.dependencies import CurrentUser, SessionDep
 from app.models.conversation import Conversation
+from app.models.memory import Memory
 from app.models.message import Message
 from app.schemas.auth import TokenResponse, UserLogin, UserRegister, UserResponse
 from app.schemas.chat import (
@@ -11,9 +12,11 @@ from app.schemas.chat import (
     ConversationResponse,
     MessageResponse,
 )
+from app.schemas.memory import MemoryCreate, MemoryResponse
 from app.services.auth_service import authenticate_user, register_user
 from app.services.chat_service import chat
 from app.services.health_service import check_database_connection
+from app.services.memory_service import get_memories, save_memory
 
 router = APIRouter()
 
@@ -163,3 +166,49 @@ def get_conversation_messages(
         .where(Message.conversation_id == conversation_id)
         .order_by(Message.created_at)
     ).all()
+
+
+@router.post("/ai/memories", response_model=MemoryResponse, status_code=201)
+def create_memory(
+    data: MemoryCreate,
+    session: SessionDep,
+    user: CurrentUser,
+):
+    try:
+        return save_memory(
+            session,
+            user.id,
+            data.content,
+            data.memory_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+
+
+@router.get(
+    "/ai/memories",
+    response_model=list[MemoryResponse],
+)
+def list_memories(
+    session: SessionDep,
+    user: CurrentUser,
+):
+    return get_memories(session, user.id)
+
+
+@router.delete("/ai/memories/{memory_id}", status_code=204)
+def delete_memory(
+    memory_id: int,
+    session: SessionDep,
+    user: CurrentUser,
+):
+    memory = session.get(Memory, memory_id)
+
+    if memory is None or memory.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Memory not found")
+
+    session.delete(memory)
+    session.commit()

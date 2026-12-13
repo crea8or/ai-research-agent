@@ -3,6 +3,7 @@ from sqlmodel import Session, select
 from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.user import User
+from app.repositories import memory_repository
 from app.services.llm_service import generate_response
 
 
@@ -63,8 +64,22 @@ async def chat(
     session.add(user_message)
     session.commit()
 
+    memories = memory_repository.get_user_memories(
+        session,
+        user.id,
+    )
+
+    # For now, we use the 10 most recently saved memories. This is a simple baseline,
+    # not semantic retrieval. Later, embeddings and vector search
+    # will retrieve memories by relevance.
+    memory_context = [memory.content for memory in memories[:10]]
+
     try:
-        result = await generate_response(history)
+        result = await generate_response(
+            history=history,
+            summary=conversation.summary,
+            memories=memory_context,
+        )
         response = result.content
         assistant_message = Message(
             conversation_id=conversation.id,

@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import Column, DateTime, String
+from sqlalchemy import Column, DateTime, String, Text
 from sqlmodel import Field, SQLModel
 
 
@@ -17,6 +17,11 @@ class Conversation(SQLModel, table=True):
     title: str = Field(
         default="New conversation",
         sa_column=Column(String(200), nullable=False),
+    )
+
+    summary: str | None = Field(
+        default=None,
+        sa_column=Column(Text, nullable=True),
     )
 
     created_at: datetime = Field(
