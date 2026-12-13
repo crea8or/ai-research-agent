@@ -10,12 +10,16 @@ settings = get_settings()
 
 # Instead of /api/generate, we will use Ollama's /api/chat endpoint
 # because it supports structured message history and roles.
-async def generate_response(history: list[dict]) -> LLMResult:
+async def generate_response(
+    history: list[dict],
+    summary: str | None = None,
+    memories: list[str] | None = None,
+) -> LLMResult:
     url = f"{settings.ollama_base_url}/api/chat"
 
     payload = {
         "model": settings.ollama_model,
-        "messages": build_messages(select_context(history)),
+        "messages": build_messages(select_context(history), summary, memories),
         "stream": False,
         "options": {
             "num_ctx": 8192,

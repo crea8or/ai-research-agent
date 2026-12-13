@@ -16,18 +16,19 @@
 - `python -m ruff check app tests --fix`
 - `python -m ruff format app tests`
 - `python -m ruff check app tests && python -m ruff format --check app tests`
-- Tests use SQLite and override `get_session`; no PostgreSQL, Alembic, or Ollama is needed. Chat tests patch `chat_service.generate_response` (imported by name), not `llm_service.generate_response`.
+- Tests use SQLite and override `get_session`; no PostgreSQL, Alembic, or Ollama is needed. Chat tests patch `chat_service.generate_response` (imported by name, returning `LLMResult`) and `chat_service.summarize_conversation`; stubs must accept `history`, `summary`, and `memories` keyword arguments. Tests that need a real `users.id` (memory records, conversations) use the `user` fixture from `conftest.py`.
 - New pytest markers must be registered in `pytest.ini`; `--strict-markers` is enabled.
 
 ## Backend conventions
 
-- Keep HTTP concerns in `backend/app/routes.py` and business/transaction logic in `services/`. Repositories such as `user_repository.py` add/flush only; services commit/rollback.
-- All endpoints are registered in `routes.py`. CORS only allows GET/POST from `FRONTEND_URL`; update `main.py` before adding other methods.
-- Register new SQLModel models in `app/models/__init__.py` so Alembic autogenerate and test metadata include them. Tests build schema from metadata, not migrations.
+- Keep HTTP concerns in `backend/app/routes.py` and business/transaction logic in `services/`. Repositories such as `user_repository.py` and `memory_repository.py` add/flush only; services commit/rollback.
+- All endpoints are registered in `routes.py`. CORS only allows GET/POST from `FRONTEND_URL`; `DELETE /ai/memories/{memory_id}` exists, so extend `allow_methods` in `main.py` before calling it from the browser.
+- Import new SQLModel models in `app/models/__init__.py` so Alembic autogenerate and test metadata include them (adding a name only to `__all__` is not enough; this is why `Memory` was once invisible to autogenerate). Tests build schema from metadata, not migrations.
+- Chat context is built in `chat_service.py`: when unsummarized messages exceed `MAX_UNSUMMARIZED_MESSAGES` (10), all but the newest `RECENT_MESSAGES_KEPT` (4) are summarized into `Conversation.summary` and `summarized_message_count` advances. Summaries are merged, not replaced. `prompt_service.build_messages(history, summary, memories)` then adds the base system prompt, an optional second system message with summary and up to 10 recent memories, and the history.
 
 ## Database changes
 
-- Model changes require a reviewed Alembic migration; CI runs `alembic check` and fails on metadata drift.
+- Model changes require a reviewed Alembic migration; CI runs `alembic check` and fails on metadata drift. Revision `46959bd31dbc` added `memories`, `conversations.summary`, and `conversations.summarized_message_count`; existing conversations default the counter to `0`.
 - From the repo root in PowerShell: `.\backend\migrate.ps1 -Message "describe schema change"` (generates in Docker and applies only after you type `APPLY`).
 - Manual alternative with the backend container running: `docker compose exec backend python -m alembic revision --autogenerate -m "..."`, review the new file in `backend/migrations/versions/`, then `docker compose exec backend python -m alembic upgrade head`.
 - CI applies migrations to SQLite (`sqlite:///./test.db`) while runtime uses PostgreSQL; migrations must work on both.
@@ -42,8 +43,9 @@
 
 ## Docker and CI
 
-- `docker compose up --build`. Backend startup: `alembic upgrade head` → selected tests (`TEST_MODE`, default `all`; `RUN_COVERAGE`, default `true`) → Uvicorn with reload. Failed tests block startup.
-- Rerun startup checks with `docker compose restart backend`. Recreate the backend after `.env` changes (for example `docker compose up -d --force-recreate backend`); add `--build` for Dockerfile or entrypoint changes.
+- `docker compose up --build`. Backend startup: `alembic upgrade head` → Uvicorn with reload. Startup tests are opt-in (`TEST_MODE`, `none` in Compose by default); when enabled, failures block startup. Run tests in CI or with `docker compose exec backend python -m pytest`.
+- Restart for startup changes with `docker compose restart backend`. Recreate the backend after `.env` changes (for example `docker compose up -d --force-recreate backend`); add `--build` for Dockerfile or entrypoint changes.
 - `docker compose down -v` deletes all PostgreSQL data and registered accounts.
 - CI (`.github/workflows/ci.yml`) runs on main pushes and PRs to main: backend migration check + Ruff + pytest; frontend `npm ci`, lint, and build. Feature-branch pushes alone do not trigger it.
+- A CI split into parallel `backend-checks`, `backend-tests`, `backend-postgres` (PostgreSQL migrations + `alembic check`; pytest stays on SQLite), and `frontend-checks` jobs is planned but not implemented. See `PROJECT_GUIDE.md` ("Planned CI split").
 - Optional Ruff pre-commit hook: `git config core.hooksPath .githooks` once per clone (requires local `python -m ruff`). It auto-fixes and blocks the commit until fixes are staged.

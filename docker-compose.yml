@@ -22,7 +22,7 @@ services:
     env_file:
       - .env
     environment:
-      TEST_MODE: ${TEST_MODE:-all}
+      TEST_MODE: ${TEST_MODE:-none}
       RUN_COVERAGE: ${RUN_COVERAGE:-true}
     ports:
       - "8000:8000"
