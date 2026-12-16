@@ -63,3 +63,4 @@ python -m pytest
 - Persistent AI chat backed by local Ollama, with token-budgeted context and token usage tracking.
 - Per-user long-term memories injected into chat prompts.
 - Automatic conversation summarization that preserves earlier facts.
+- Streaming AI chat responses via Server-Sent Events, with a Stop button in the UI.

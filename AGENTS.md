@@ -25,6 +25,7 @@
 - All endpoints are registered in `routes.py`. CORS only allows GET/POST from `FRONTEND_URL`; `DELETE /ai/memories/{memory_id}` exists, so extend `allow_methods` in `main.py` before calling it from the browser.
 - Import new SQLModel models in `app/models/__init__.py` so Alembic autogenerate and test metadata include them (adding a name only to `__all__` is not enough; this is why `Memory` was once invisible to autogenerate). Tests build schema from metadata, not migrations.
 - Chat context is built in `chat_service.py`: when unsummarized messages exceed `MAX_UNSUMMARIZED_MESSAGES` (10), all but the newest `RECENT_MESSAGES_KEPT` (4) are summarized into `Conversation.summary` and `summarized_message_count` advances. Summaries are merged, not replaced. `prompt_service.build_messages(history, summary, memories)` then adds the base system prompt, an optional second system message with summary and up to 10 recent memories, and the history.
+- `POST /ai/chat/stream` (in `streaming_chat_service.py`) streams SSE events (`token`, `usage`, `done`, `error`) via `utils/sse.py`; auth/request errors return normal HTTP status codes, but ownership and generation failures become SSE `error` events. It saves the assistant message only after a `usage` event, rolls back on failure, and **does not run automatic conversation summarization** — keep that in mind when changing chat behavior. Streaming tests patch `app.services.streaming_chat_service.stream_response` with async generators yielding `token`/`usage` dicts.
 
 ## Database changes
 
@@ -37,8 +38,8 @@
 ## Frontend (from `frontend/`)
 
 - `npm run lint` (oxlint) and `npm run build` (`tsc -b && vite build`; this is also the typecheck). No test script exists.
-- `VITE_API_BASE_URL` defaults to `http://localhost:8000` in `client.ts` and `authService.ts`, but **not** in `services/api/chat.ts`; set it (for example in `frontend/.env.local`) when running outside Compose, or chat requests go to `undefined/ai/chat`.
-- `services/api/ai.ts` is legacy: `/ai/generate` is no longer registered. Use `/ai/chat` via `services/api/chat.ts`.
+- `VITE_API_BASE_URL` defaults to `http://localhost:8000` in `client.ts` and `authService.ts`, but **not** in `services/api/chat.ts` or `services/api/streamChat.ts`; set it (for example in `frontend/.env.local`) when running outside Compose, or chat requests go to `undefined/ai/chat...`.
+- `services/api/ai.ts` is legacy: `/ai/generate` is no longer registered. `ChatPage` uses `services/api/streamChat.ts` (SSE from `/ai/chat/stream`, with `AbortController` for the Stop button); `services/api/chat.ts` is the non-streaming `/ai/chat` helper and is no longer used by the page.
 - The access token lives only in React state (`features/auth/authContext.ts`), not localStorage; reloads sign the user out.
 
 ## Docker and CI

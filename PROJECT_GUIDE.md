@@ -18,7 +18,7 @@ FastAPI backend
   └─ HTTP → Ollama
 ```
 
-The project is at the application-foundation stage. User authentication, basic authenticated chat, token-budgeted context-window selection, token usage tracking, persistent per-user memories, and automatic conversation summarization are implemented. Each chat request loads the conversation's stored summary plus the 10 most recently saved user memories and sends them as extra system context. When the unsummarized history exceeds 10 messages, older messages are folded into the stored summary and only the newest 4 previous messages are sent verbatim; subsequent summaries are merged into the existing one. The chat supports sending messages in the active conversation; conversation loading, improved token lifecycle, Markdown rendering, and streaming remain future milestones. Versioned prompt templates are also not implemented yet.
+The project is at the application-foundation stage. User authentication, basic authenticated chat, token-budgeted context-window selection, token usage tracking, persistent per-user memories, automatic conversation summarization, and SSE streaming responses are implemented. Each chat request loads the conversation's stored summary plus the 10 most recently saved user memories and sends them as extra system context. When the unsummarized history exceeds 10 messages, older messages are folded into the stored summary and only the newest 4 previous messages are sent verbatim; subsequent summaries are merged into the existing one. The frontend chat page streams replies token by token through `POST /ai/chat/stream` and can abort an in-progress response. Conversation loading, improved token lifecycle, and Markdown rendering remain future milestones. Versioned prompt templates are also not implemented yet.
 
 Today's implementation is the first working version, not the final production architecture. The following improvements are future work:
 
@@ -28,7 +28,8 @@ Today's implementation is the first working version, not the final production ar
 | Fixed message-count threshold before summarization | Token-budget-based summarization trigger |
 | 10 most recent memories, no relevance ranking | Embedding/vector memory retrieval |
 | Basic system prompt | Versioned prompt templates |
-| Synchronous response | Streaming responses |
+| SSE streaming chat endpoint (skips automatic summarization) | Shared chat flow so streaming and non-streaming stay in sync |
+| Non-streaming `/ai/chat` endpoint | Unified chat transport |
 | Local Ollama | Pluggable model providers |
 | Basic error handling | Retry, timeout, and observability policies |
 | Basic chat UI | Full conversation management |
@@ -48,7 +49,8 @@ Today's implementation is the first working version, not the final production ar
 - `frontend/src/features/chat/` — basic authenticated chat page.
 - `frontend/src/hooks/useSystemHealth.ts` — loads and tracks backend and database health state.
 - `frontend/src/services/api/` — shared API client and health endpoint functions.
-- `frontend/src/services/api/chat.ts` — sends authenticated messages to the chat endpoint.
+- `frontend/src/services/api/chat.ts` — non-streaming authenticated chat helper for `POST /ai/chat`; the chat page no longer uses it.
+- `frontend/src/services/api/streamChat.ts` — SSE client for `POST /ai/chat/stream`; reads the response stream, parses `token`/`done`/`error` events, and accepts an `AbortSignal` to stop generation. It reads `VITE_API_BASE_URL` without the localhost fallback used elsewhere.
 - `frontend/src/services/api/ai.ts` — legacy helper for `/ai/generate`; that route is no longer registered and this helper is not used by the chat page.
 - `frontend/src/types/api.ts` — TypeScript response types for health endpoints.
 - `frontend/src/index.css` — global styles and Tailwind CSS entry point.
@@ -77,16 +79,18 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/services/context_service.py` — estimates token counts (`4` chars/token) and selects the most recent conversation messages that fit within the model's context budget.
 - `backend/app/services/prompt_service.py` — builds the system prompt, appends supplied summary and memory context as a second system message, then appends the selected history.
 - `backend/app/services/summary_service.py` — `summarize_conversation()` turns role/content messages into a factual summary through Ollama's `/api/chat` endpoint; `build_summary_prompt()` merges an existing summary into the prompt so earlier facts survive re-summarization.
-- `backend/app/services/llm_service.py` — applies context selection and prompt building, calls Ollama's `/api/chat` endpoint with `num_ctx` and `num_predict` options, and returns an `LLMResult` with assistant text and `LLMUsage`.
+- `backend/app/services/streaming_chat_service.py` — async generator for streamed chat: creates or checks the conversation, persists the user message, loads the stored summary and 10 recent memories, yields `token`/`usage` events from the LLM stream, saves the assistant message only after a complete stream with usage, and rolls back on failure. It does not run automatic conversation summarization.
+- `backend/app/utils/sse.py` — `format_sse(event, data)` builds `event:`/`data:` SSE frames.
+- `backend/app/services/llm_service.py` — the non-streaming `generate_response()` applies context selection and prompt building, calls Ollama's `/api/chat` endpoint with `num_ctx` and `num_predict` options, and returns an `LLMResult` with assistant text and `LLMUsage`; `stream_response()` is the async-generator counterpart using `stream: true` that yields `token` and `usage` events.
 - `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
 - `backend/app/logging_config.py` — application logging configuration.
 - `backend/app/services/` — service-layer code shared with or reused by routes.
 - `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, dotenv, Ruff, and test dependencies.
 - `backend/pyproject.toml` — Ruff line length, Python target version, and lint rules.
 - `backend/tests/conftest.py` — shared pytest fixtures: an SQLite test database with every model registered, a `client` with dependency overrides, a `db_session`, and a persisted `user` for tests that need a real `users.id`.
-- `backend/tests/unit/` — unit tests for authentication services, memory validation (`test_memory_service.py`), security helpers, and context-window selection (`test_context_service.py`).
+- `backend/tests/unit/` — unit tests for authentication services, memory validation (`test_memory_service.py`), security helpers, context-window selection (`test_context_service.py`), and SSE frame formatting (`test_sse.py`).
 - `backend/tests/integration/` — API tests for authentication, health, chat, and memory endpoints.
-- `backend/tests/integration/test_chat.py` — covers authentication, conversation ownership, history forwarding, summarization thresholds, merged summaries across re-summarization, summary persistence across restarts, controlled model errors, and message persistence across a simulated application restart.
+- `backend/tests/integration/test_chat.py` — covers authentication, conversation ownership, history forwarding, summarization thresholds, merged summaries across re-summarization, summary persistence across restarts, controlled model errors, message persistence across a simulated application restart, and streaming endpoints (SSE auth, ownership errors, error events, usage reporting, persistence, and rollback on mid-stream or missing-usage failures). Streaming tests patch `app.services.streaming_chat_service.stream_response` with an async generator yielding `token`/`usage` events.
 - `backend/tests/integration/test_memory.py` — verifies users cannot list or delete another user's memories.
 - `backend/pytest.ini` — pytest discovery options and `unit`/`integration` markers.
 - `backend/docker-entrypoint.sh` — applies migrations, optionally runs the configured test suite and coverage, then starts Uvicorn.
@@ -111,11 +115,11 @@ Generated dependencies such as `node_modules/`, `dist/`, virtual environments, a
 6. `services/api/health.ts` calls `apiGet()` for `/health` and `/health/database`.
 7. The API client uses `VITE_API_BASE_URL`, falling back to `http://localhost:8000`, and rejects non-success HTTP responses.
 8. The health hook tracks loading, results, and errors; successful results are rendered as status badges.
-9. `ChatPage` reads the access token from `AuthContext`, sends messages through `services/api/chat.ts`, and displays replies for the active conversation.
+9. `ChatPage` reads the access token from `AuthContext`, sends messages through `services/api/streamChat.ts` to `POST /ai/chat/stream`, appends streamed tokens to the assistant message, and offers a Stop button that aborts the in-flight request via `AbortController`.
 
 The login page calls `login(email, password)`, calls `getCurrentUser()` for `/users/me` with `Authorization: Bearer <token>`, then stores the token in the in-memory context and redirects to the dashboard. The sidebar shows Sign Out while a token is present; signing out clears it and returns to the login page. Tokens are not written to `localStorage`; reloading the page clears the in-memory state. The registration page calls `register(email, password)` and links back to sign-in.
 
-**Frontend chat scope:** The current milestone is basic authenticated chat. The sidebar links to `/chat`; the page sends messages with the in-memory auth token and keeps the active conversation and displayed messages in component state. Later milestones will improve token lifecycle, add conversation loading, render Markdown, and support streaming.
+**Frontend chat scope:** The current milestone is basic authenticated chat with SSE streaming. The sidebar links to `/chat`; the page sends messages with the in-memory auth token using `streamChat()` and keeps the active conversation and displayed messages in component state. The response is read incrementally: `token` events append content, `done` provides the conversation ID, and `error` events surface as an error message. A Stop button aborts the request. Later milestones will improve token lifecycle, add conversation loading, and render Markdown.
 
 ```text
 index.html
@@ -128,8 +132,8 @@ index.html
           -> health state and status badges
       -> /chat -> AppLayout -> ChatPage
           -> access token from AuthContext
-          -> services/api/chat.ts -> POST /ai/chat
-          -> active conversation messages and replies
+          -> services/api/streamChat.ts -> POST /ai/chat/stream (SSE)
+          -> streamed tokens appended to assistant message
       -> /login -> LoginPage -> login(email, password)
           -> GET /users/me with Bearer token
           -> access token in AuthContext -> dashboard
@@ -166,6 +170,7 @@ The frontend uses React Router for page routing and Tailwind CSS 4 through the V
 | `POST` | `/auth/login`      | Authenticates credentials and returns a JWT access token      |
 | `GET`  | `/users/me`        | Returns the authenticated user's profile                      |
 | `POST` | `/ai/chat`         | Authenticated chat; creates or continues a conversation       |
+| `POST` | `/ai/chat/stream`  | Authenticated streaming chat via SSE (`token`, `usage`, `done`, `error` events) |
 | `GET`  | `/ai/conversations` | Lists conversations owned by the authenticated user           |
 | `GET`  | `/ai/conversations/{conversation_id}/messages` | Lists messages if the user owns the conversation |
 | `POST` | `/ai/memories`     | Saves a memory for the authenticated user (`201`)             |
@@ -198,6 +203,8 @@ Memory endpoints in `routes.py` call `memory_service.py` for create/list and del
 
 `summary_service.summarize_conversation()` renders a role/content transcript with preservation instructions and calls Ollama's `/api/chat` with `num_predict: 500`. When the conversation already has a summary, `build_summary_prompt()` embeds it and asks the model to merge it with the new messages, which is what preserves earlier facts across repeated summarization.
 
+`POST /ai/chat/stream` requires `CurrentUser` and returns a `StreamingResponse` with `media_type="text/event-stream"` and `Cache-Control: no-cache` / `X-Accel-Buffering: no` headers. Authentication and request validation still happen before the stream starts (`401`/`422`), but conversation ownership errors raised inside the generator are emitted as an SSE `error` event instead of an HTTP status code. `streaming_chat_service.stream_chat()` creates the conversation if no ID is given, verifies ownership otherwise, stores the user message before generation, loads the stored summary and the 10 most recent memories, and streams events from `llm_service.stream_response()`, which calls Ollama's `/api/chat` with `stream: true`. Event types are `token` (`content`), `usage` (`prompt_tokens`, `completion_tokens`), `done` (`conversation_id`, token totals), and `error` (`message`). The assistant reply is saved only after the stream completes and a `usage` event was received; any exception rolls back the session and emits an `error` event. Unlike `/ai/chat`, the streaming path does not trigger automatic conversation summarization.
+
 ```text
 /auth/register -> auth_service.register_user
                 -> user_repository.get_by_email
@@ -227,7 +234,7 @@ Docker Compose reads `.env` for database credentials and URLs.
 10. JSON status travels back through the API client and health hook to update the dashboard badges.
 11. On `/login`, the frontend posts credentials to `/auth/login`, requests `/users/me` with a Bearer authorization header, then keeps the token in `AuthContext` memory and redirects to the dashboard.
 12. On `/register`, the frontend posts account details to `/auth/register`.
-13. On `/chat`, `ChatPage` sends a message and the in-memory Bearer token to `/ai/chat`; the backend loads and persists conversation messages, attaches the stored summary and recent memories as system context, prepends the system prompt, then sends the request to Ollama through `host.docker.internal:11434`.
+13. On `/chat`, `ChatPage` sends a message and the in-memory Bearer token to `/ai/chat/stream` via `streamChat()`; the backend loads and persists conversation messages, attaches the stored summary and recent memories as system context, prepends the system prompt, streams token and usage events from Ollama through `host.docker.internal:11434`, and saves the assistant reply on completion; the page appends tokens as they arrive and can abort the request.
 
 Startup tests are opt-in. `TEST_MODE` defaults to `none` in Compose, so the container applies migrations and starts Uvicorn immediately; the test suite runs in CI or through explicit commands (see below). If `TEST_MODE` is set to `all`, `unit`, or `integration`, the entrypoint runs that suite before Uvicorn, prints coverage when `RUN_COVERAGE=true`, and a failing test prevents startup. Leave it at `none` while tests are known to be red so the container cannot enter a restart loop.
 
@@ -258,7 +265,17 @@ index.html
        -> AuthContext in App memory -> dashboard -> Sign Out clears token
 /register -> authService.register -> POST /auth/register
 
-/chat -> ChatPage -> POST /ai/chat (Bearer token, message, optional conversation_id)
+/chat -> ChatPage -> streamChat -> POST /ai/chat/stream (SSE, Bearer token, message, optional conversation_id)
+      -> routes.py -> CurrentUser -> StreamingResponse(event_generator)
+      -> services/streaming_chat_service.py
+      -> PostgreSQL conversation/message history (no automatic summarization on this path)
+      -> memory_repository.get_user_memories (10 most recent) + Conversation.summary
+      -> services/llm_service.py stream_response -> services/context_service.py -> services/prompt_service.py
+      -> Ollama /api/chat with stream: true
+      -> SSE token events -> usage event -> assistant message saved -> done event (conversation_id + token totals)
+      -> ValueError/other failures become SSE error events
+
+/chat (non-streaming) -> services/api/chat.ts -> POST /ai/chat
       -> routes.py -> CurrentUser -> services/chat_service.py
       -> PostgreSQL conversation/message history
       -> _summarize_older_messages when unsummarized history > 10
@@ -519,13 +536,13 @@ For `.env`-only changes, `docker compose up -d backend` recreates the backend wi
 17. `backend/app/models/user.py`, `conversation.py`, `message.py`, and `memory.py`
 18. `backend/app/security/auth.py`
 19. `backend/app/services/auth_service.py` and `memory_service.py`
-20. `backend/app/services/chat_service.py`, `context_service.py`, `prompt_service.py`, and `summary_service.py`
+20. `backend/app/services/chat_service.py`, `streaming_chat_service.py`, `context_service.py`, `prompt_service.py`, `summary_service.py`, and `backend/app/utils/sse.py`
 21. `backend/app/dependencies.py`
 22. `backend/app/database.py`
 23. `backend/migrations/versions/`
 24. `backend/app/services/health_service.py` and `llm_service.py`
 25. `backend/tests/integration/test_chat.py` and `test_memory.py`
-26. `frontend/src/features/chat/ChatPage.tsx` and `frontend/src/services/api/chat.ts`
+26. `frontend/src/features/chat/ChatPage.tsx`, `frontend/src/services/api/streamChat.ts`, and `frontend/src/services/api/chat.ts`
 
 ## How to maintain this guide
 

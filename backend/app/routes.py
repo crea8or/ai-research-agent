@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException, status
+from fastapi.responses import StreamingResponse
 from sqlmodel import select
 
 from app.dependencies import CurrentUser, SessionDep
@@ -17,6 +18,8 @@ from app.services.auth_service import authenticate_user, register_user
 from app.services.chat_service import chat
 from app.services.health_service import check_database_connection
 from app.services.memory_service import get_memories, save_memory
+from app.services.streaming_chat_service import stream_chat
+from app.utils.sse import format_sse
 
 router = APIRouter()
 
@@ -120,6 +123,46 @@ async def chat_endpoint(
             status_code=502,
             detail="AI generation failed",
         ) from exc
+
+
+@router.post("/ai/chat/stream")
+async def stream_chat_endpoint(
+    data: ChatRequest,
+    session: SessionDep,
+    user: CurrentUser,
+):
+    async def event_generator():
+        try:
+            async for event in stream_chat(
+                session=session,
+                user=user,
+                message=data.message,
+                conversation_id=data.conversation_id,
+            ):
+                event_type = event["type"]
+
+                yield format_sse(event_type, event)
+
+        except ValueError as exc:
+            yield format_sse(
+                "error",
+                {"message": str(exc)},
+            )
+
+        except Exception:
+            yield format_sse(
+                "error",
+                {"message": "AI generation failed"},
+            )
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 # Security detail: Both below endpoints enforce conversation ownership.
