@@ -1,3 +1,6 @@
+import json
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.engine import URL
@@ -42,6 +45,38 @@ def post_chat(client, token, message, conversation_id=None):
         headers={"Authorization": f"Bearer {token}"},
         json=payload,
     )
+
+
+def post_stream(client, token, message, conversation_id=None):
+    payload = {"message": message}
+
+    if conversation_id is not None:
+        payload["conversation_id"] = conversation_id
+
+    return client.post(
+        "/ai/chat/stream",
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+    )
+
+
+def parse_sse(text):
+    events = []
+
+    for block in text.strip().split("\n\n"):
+        event = ""
+        data = ""
+
+        for line in block.splitlines():
+            if line.startswith("event:"):
+                event = line.removeprefix("event:").strip()
+            elif line.startswith("data:"):
+                data += line.removeprefix("data:").strip()
+
+        if data:
+            events.append((event, json.loads(data)))
+
+    return events
 
 
 def llm_result(content):
@@ -425,3 +460,241 @@ def test_conversation_messages_persist_after_application_restart(
     finally:
         app.dependency_overrides.pop(get_session, None)
         engine.dispose()
+
+
+@pytest.mark.integration
+def test_stream_chat_requires_auth(client):
+    response = client.post(
+        "/ai/chat/stream",
+        json={"message": "Say hello"},
+    )
+
+    assert response.status_code == 401
+    assert response.headers["www-authenticate"] == "Bearer"
+
+    invalid_response = client.post(
+        "/ai/chat/stream",
+        headers={"Authorization": "Bearer not-a-valid-token"},
+        json={"message": "Say hello"},
+    )
+
+    assert invalid_response.status_code == 401
+
+
+@pytest.mark.integration
+def test_stream_chat_invalid_conversation_returns_sse_error(client):
+    _, token = register_and_login(client, "stream-missing@example.com")
+
+    response = post_stream(
+        client,
+        token,
+        "Continue this conversation",
+        conversation_id=999999,
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+
+    events = parse_sse(response.text)
+    assert events[-1][0] == "error"
+    assert events[-1][1]["message"] == "Conversation not found"
+
+    conversations = client.get(
+        "/ai/conversations",
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()
+    assert conversations == []
+
+
+@pytest.mark.integration
+def test_stream_chat_cannot_use_another_users_conversation(
+    client,
+    db_session,
+):
+    owner_id, _ = register_and_login(client, "stream-owner@example.com")
+    _, other_token = register_and_login(client, "stream-other@example.com")
+
+    conversation = Conversation(
+        user_id=owner_id,
+        title="Private conversation",
+    )
+    db_session.add(conversation)
+    db_session.commit()
+    db_session.refresh(conversation)
+
+    response = post_stream(
+        client,
+        other_token,
+        "Continue this conversation",
+        conversation_id=conversation.id,
+    )
+
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    assert events[-1][0] == "error"
+    assert events[-1][1]["message"] == "Conversation not found"
+
+    messages_response = client.get(
+        f"/ai/conversations/{conversation.id}/messages",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert messages_response.status_code == 404
+
+
+@pytest.mark.integration
+def test_stream_chat_ollama_failure_returns_error_event(client, monkeypatch):
+    async def failing_stream_response(
+        history,
+        summary=None,
+        memories=None,
+    ):
+        raise httpx.ConnectError("Connection refused")
+        yield
+
+    monkeypatch.setattr(
+        "app.services.streaming_chat_service.stream_response",
+        failing_stream_response,
+    )
+    _, token = register_and_login(client, "stream-ollama@example.com")
+
+    response = post_stream(client, token, "Say hello")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+
+    events = parse_sse(response.text)
+    assert events[-1][0] == "error"
+    assert events[-1][1]["message"] == "AI generation failed"
+
+    conversations = client.get(
+        "/ai/conversations",
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()
+    assert len(conversations) == 1
+
+    messages = client.get(
+        f"/ai/conversations/{conversations[0]['id']}/messages",
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()
+    assert [message["role"] for message in messages] == ["user"]
+
+
+@pytest.mark.integration
+def test_stream_chat_persists_message_and_reports_usage(client, monkeypatch):
+    async def mock_stream_response(
+        history,
+        summary=None,
+        memories=None,
+    ):
+        yield {"type": "token", "content": "Hello"}
+        yield {"type": "token", "content": " World"}
+        yield {
+            "type": "usage",
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+        }
+
+    monkeypatch.setattr(
+        "app.services.streaming_chat_service.stream_response",
+        mock_stream_response,
+    )
+    _, token = register_and_login(client, "stream-ok@example.com")
+
+    response = post_stream(client, token, "Say hello")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+
+    events = parse_sse(response.text)
+    assert [event for event, _ in events] == [
+        "token",
+        "token",
+        "usage",
+        "done",
+    ]
+    assert (
+        "".join(data["content"] for event, data in events if event == "token")
+        == "Hello World"
+    )
+
+    done = events[-1][1]
+    assert done["conversation_id"] is not None
+    assert done["prompt_tokens"] == 10
+    assert done["completion_tokens"] == 2
+    assert done["total_tokens"] == 12
+
+    messages = client.get(
+        f"/ai/conversations/{done['conversation_id']}/messages",
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()
+    assert [(message["role"], message["content"]) for message in messages] == [
+        ("user", "Say hello"),
+        ("assistant", "Hello World"),
+    ]
+
+
+@pytest.mark.integration
+def test_stream_chat_missing_usage_is_not_saved(client, monkeypatch):
+    async def incomplete_stream_response(
+        history,
+        summary=None,
+        memories=None,
+    ):
+        yield {"type": "token", "content": "Partial answer"}
+
+    monkeypatch.setattr(
+        "app.services.streaming_chat_service.stream_response",
+        incomplete_stream_response,
+    )
+    _, token = register_and_login(client, "stream-incomplete@example.com")
+
+    response = post_stream(client, token, "Say hello")
+
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    assert events[-1][0] == "error"
+    assert events[-1][1]["message"] == "AI generation failed"
+
+    conversations = client.get(
+        "/ai/conversations",
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()
+    messages = client.get(
+        f"/ai/conversations/{conversations[0]['id']}/messages",
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()
+    assert [message["role"] for message in messages] == ["user"]
+
+
+@pytest.mark.integration
+def test_stream_chat_midstream_failure_is_not_saved(client, monkeypatch):
+    async def failing_stream_response(
+        history,
+        summary=None,
+        memories=None,
+    ):
+        yield {"type": "token", "content": "Partial answer"}
+        raise RuntimeError("Ollama stream failed")
+
+    monkeypatch.setattr(
+        "app.services.streaming_chat_service.stream_response",
+        failing_stream_response,
+    )
+    _, token = register_and_login(client, "stream-midstream@example.com")
+
+    response = post_stream(client, token, "Say hello")
+
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    assert events[-1][0] == "error"
+    assert events[-1][1]["message"] == "AI generation failed"
+
+    conversations = client.get(
+        "/ai/conversations",
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()
+    messages = client.get(
+        f"/ai/conversations/{conversations[0]['id']}/messages",
+        headers={"Authorization": f"Bearer {token}"},
+    ).json()
+    assert [message["role"] for message in messages] == ["user"]
