@@ -1,3 +1,4 @@
+import time
 from collections.abc import AsyncIterator
 
 from sqlmodel import Session, select
@@ -6,6 +7,7 @@ from app.models.conversation import Conversation
 from app.models.message import Message
 from app.models.user import User
 from app.repositories import memory_repository
+from app.services import metrics_service
 from app.services.llm_service import stream_response
 
 
@@ -71,6 +73,7 @@ async def stream_chat(
 
     full_response = []
     usage = {}
+    started_at = time.perf_counter()
 
     try:
         async for event in stream_response(
@@ -98,6 +101,12 @@ async def stream_chat(
         session.add(assistant_message)
         session.commit()
 
+        metrics_service.record_chat_success(
+            latency_ms=(time.perf_counter() - started_at) * 1000,
+            prompt_tokens=usage["prompt_tokens"],
+            completion_tokens=usage["completion_tokens"],
+        )
+
         yield {
             "type": "done",
             "conversation_id": conversation.id,
@@ -107,5 +116,8 @@ async def stream_chat(
         }
 
     except Exception:
+        metrics_service.record_chat_error(
+            latency_ms=(time.perf_counter() - started_at) * 1000,
+        )
         session.rollback()
         raise

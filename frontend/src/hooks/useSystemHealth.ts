@@ -1,61 +1,117 @@
 import { useEffect, useState } from "react";
 
 import {
-  getSystemHealth,
   getDatabaseHealth,
+  getLlmHealth,
+  getSystemHealth,
+  getSystemOverview,
 } from "../services/api/health";
 
-import type { DatabaseHealth, SystemHealth } from "../types/api";
+import type {
+  DatabaseHealth,
+  LLMHealth,
+  SystemHealth,
+  SystemOverview,
+} from "../types/api";
 
-interface HealthState {
-  application: SystemHealth | null;
+export const REFRESH_INTERVAL_MS = 20000;
+
+export interface HealthErrors {
+  backend: string | null;
+  database: string | null;
+  llm: string | null;
+  overview: string | null;
+}
+
+export interface SystemHealthState {
+  backend: SystemHealth | null;
   database: DatabaseHealth | null;
+  llm: LLMHealth | null;
+  overview: SystemOverview | null;
+  errors: HealthErrors;
   loading: boolean;
-  error: string | null;
+  lastCheckedAt: Date | null;
+  apiLatencyMs: number | null;
+}
+
+const initialState: SystemHealthState = {
+  backend: null,
+  database: null,
+  llm: null,
+  overview: null,
+  errors: {
+    backend: null,
+    database: null,
+    llm: null,
+    overview: null,
+  },
+  loading: true,
+  lastCheckedAt: null,
+  apiLatencyMs: null,
+};
+
+function errorMessage(reason: unknown): string {
+  return reason instanceof Error ? reason.message : "Request failed";
+}
+
+function valueOrNull<T>(result: PromiseSettledResult<T>): T | null {
+  return result.status === "fulfilled" ? result.value : null;
+}
+
+function errorOrNull<T>(result: PromiseSettledResult<T>): string | null {
+  return result.status === "rejected"
+    ? errorMessage(result.reason)
+    : null;
 }
 
 export function useSystemHealth() {
-  const [health, setHealth] = useState<HealthState>({
-    application: null,
-    database: null,
-    loading: true,
-    error: null,
-  });
+  const [health, setHealth] = useState<SystemHealthState>(initialState);
 
   useEffect(() => {
     let cancelled = false;
+    let timeoutId: number | undefined;
 
     async function loadHealth() {
-      try {
-        const [application, database] = await Promise.all([
-          getSystemHealth(),
-          getDatabaseHealth(),
-        ]);
+      const startedAt = performance.now();
 
-        if (!cancelled) {
-          setHealth({
-            application,
-            database,
-            loading: false,
-            error: null,
-          });
-        }
-      } catch {
-        if (!cancelled) {
-          setHealth({
-            application: null,
-            database: null,
-            loading: false,
-            error: "Unable to connect to backend services.",
-          });
-        }
+      const [backend, database, llm, overview] = await Promise.allSettled([
+        getSystemHealth(),
+        getDatabaseHealth(),
+        getLlmHealth(),
+        getSystemOverview(),
+      ]);
+
+      if (cancelled) {
+        return;
       }
+
+      setHealth({
+        backend: valueOrNull(backend),
+        database: valueOrNull(database),
+        llm: valueOrNull(llm),
+        overview: valueOrNull(overview),
+        errors: {
+          backend: errorOrNull(backend),
+          database: errorOrNull(database),
+          llm: errorOrNull(llm),
+          overview: errorOrNull(overview),
+        },
+        loading: false,
+        lastCheckedAt: new Date(),
+        apiLatencyMs: Math.round(performance.now() - startedAt),
+      });
+
+      timeoutId = window.setTimeout(loadHealth, REFRESH_INTERVAL_MS);
     }
 
     loadHealth();
 
     return () => {
       cancelled = true;
+
+      if (timeoutId !== undefined) {
+        window.clearTimeout(timeoutId);
+      }
     };
   }, []);
 

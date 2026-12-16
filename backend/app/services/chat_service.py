@@ -1,4 +1,5 @@
 import logging
+import time
 
 from sqlmodel import Session, select
 
@@ -7,6 +8,7 @@ from app.models.message import Message
 from app.models.user import User
 from app.repositories import memory_repository
 from app.schemas.llm import LLMUsage
+from app.services import metrics_service
 from app.services.llm_service import generate_response
 from app.services.summary_service import summarize_conversation
 
@@ -47,6 +49,7 @@ async def _summarize_older_messages(
         )
     except Exception:
         # Answering the current question matters more than refreshing the summary.
+        metrics_service.record_summarization_failure()
         logger.warning("Conversation summarization failed", exc_info=True)
         return
 
@@ -118,6 +121,8 @@ async def chat(
 
     memory_context = [memory.content for memory in memories[:MEMORY_CONTEXT_LIMIT]]
 
+    started_at = time.perf_counter()
+
     try:
         result = await generate_response(
             history=history,
@@ -134,8 +139,17 @@ async def chat(
         session.add(assistant_message)
         session.commit()
 
+        metrics_service.record_chat_success(
+            latency_ms=(time.perf_counter() - started_at) * 1000,
+            prompt_tokens=result.usage.prompt_tokens,
+            completion_tokens=result.usage.completion_tokens,
+        )
+
         return conversation.id, response, result.usage
 
     except Exception:
+        metrics_service.record_chat_error(
+            latency_ms=(time.perf_counter() - started_at) * 1000,
+        )
         session.rollback()
         raise
