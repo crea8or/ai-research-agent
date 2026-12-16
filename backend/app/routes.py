@@ -1,5 +1,7 @@
+from dataclasses import asdict
+
 from fastapi import APIRouter, HTTPException, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
 
 from app.dependencies import CurrentUser, SessionDep
@@ -16,8 +18,14 @@ from app.schemas.chat import (
 from app.schemas.memory import MemoryCreate, MemoryResponse
 from app.services.auth_service import authenticate_user, register_user
 from app.services.chat_service import chat
-from app.services.health_service import check_database_connection
+from app.services.health_service import (
+    check_database_connection,
+    check_llm_health,
+    get_application_info,
+    get_table_counts,
+)
 from app.services.memory_service import get_memories, save_memory
+from app.services.metrics_service import get_metrics_snapshot
 from app.services.streaming_chat_service import stream_chat
 from app.utils.sse import format_sse
 
@@ -41,12 +49,50 @@ def health():
 
 @router.get("/health/database")
 def database_health(session: SessionDep):
-    try:
-        check_database_connection(session)
+    result = check_database_connection(session)
 
-        return {"status": "healthy", "database": "connected"}
+    return JSONResponse(
+        status_code=200 if result.connected else 503,
+        content={
+            "status": "healthy" if result.connected else "unhealthy",
+            "database": "connected" if result.connected else "disconnected",
+            "latency_ms": result.latency_ms,
+        },
+    )
+
+
+@router.get("/health/llm")
+async def llm_health():
+    result = await check_llm_health()
+    healthy = result.reachable and result.model_available
+
+    return JSONResponse(
+        status_code=200 if healthy else 503,
+        content={
+            "status": "healthy" if healthy else "unhealthy",
+            "ollama": "connected" if result.reachable else "unreachable",
+            "model": result.model,
+            "model_available": result.model_available,
+            "latency_ms": result.latency_ms,
+        },
+    )
+
+
+@router.get("/health/overview")
+def system_overview(session: SessionDep):
+    try:
+        counts = get_table_counts(session)
     except Exception as exc:
-        raise HTTPException(status_code=503, detail="Database unavailable") from exc
+        raise HTTPException(
+            status_code=503,
+            detail="Database unavailable",
+        ) from exc
+
+    return {
+        "application": asdict(get_application_info()),
+        "counts": asdict(counts),
+        "llm_metrics": asdict(get_metrics_snapshot()),
+    }
 
 
 @router.post(

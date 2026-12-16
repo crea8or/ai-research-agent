@@ -18,7 +18,7 @@ FastAPI backend
   └─ HTTP → Ollama
 ```
 
-The project is at the application-foundation stage. User authentication, basic authenticated chat, token-budgeted context-window selection, token usage tracking, persistent per-user memories, automatic conversation summarization, and SSE streaming responses are implemented. Each chat request loads the conversation's stored summary plus the 10 most recently saved user memories and sends them as extra system context. When the unsummarized history exceeds 10 messages, older messages are folded into the stored summary and only the newest 4 previous messages are sent verbatim; subsequent summaries are merged into the existing one. The frontend chat page streams replies token by token through `POST /ai/chat/stream` and can abort an in-progress response. Conversation loading, improved token lifecycle, and Markdown rendering remain future milestones. Versioned prompt templates are also not implemented yet.
+The project is at the application-foundation stage. User authentication, basic authenticated chat, token-budgeted context-window selection, token usage tracking, persistent per-user memories, automatic conversation summarization, SSE streaming responses, and a lightweight evaluation harness are implemented. Each chat request loads the conversation's stored summary plus the 10 most recently saved user memories and sends them as extra system context. When the unsummarized history exceeds 10 messages, older messages are folded into the stored summary and only the newest 4 previous messages are sent verbatim; subsequent summaries are merged into the existing one. The frontend chat page streams replies token by token through `POST /ai/chat/stream` and can abort an in-progress response. The evaluation harness runs a small question-answer dataset through the LLM service, combines deterministic expected-fact coverage with an LLM-as-judge rubric, prints aggregate metrics, and writes a JSON report. The dashboard polls backend, database, and Ollama health plus an application overview (uptime, table counts, and in-memory chat metrics) every 20 seconds. Conversation loading, improved token lifecycle, and Markdown rendering remain future milestones. Versioned prompt templates are also not implemented yet.
 
 Today's implementation is the first working version, not the final production architecture. The following improvements are future work:
 
@@ -32,6 +32,7 @@ Today's implementation is the first working version, not the final production ar
 | Non-streaming `/ai/chat` endpoint | Unified chat transport |
 | Local Ollama | Pluggable model providers |
 | Basic error handling | Retry, timeout, and observability policies |
+| Hand-written evaluation harness (fact coverage + single-model judge) | Framework-backed evaluation, tracing, and experiment tracking |
 | Basic chat UI | Full conversation management |
 
 ## Folder structure
@@ -45,10 +46,10 @@ Today's implementation is the first working version, not the final production ar
 - `frontend/src/features/auth/` — login and registration pages plus authentication API calls.
 - `frontend/src/features/auth/authContext.ts` — in-memory access-token context shared by login and the app layout.
 - `frontend/src/features/auth/authService.ts` — login, registration, and authenticated profile requests.
-- `frontend/src/features/dashboard/` — dashboard page and system-health presentation.
+- `frontend/src/features/dashboard/` — dashboard page and system-health presentation (backend, database, Ollama, application info, table counts, and chat metrics cards).
 - `frontend/src/features/chat/` — basic authenticated chat page.
-- `frontend/src/hooks/useSystemHealth.ts` — loads and tracks backend and database health state.
-- `frontend/src/services/api/` — shared API client and health endpoint functions.
+- `frontend/src/hooks/useSystemHealth.ts` — loads the four dashboard health/overview requests in parallel with independent error handling, tracks the last check time and API response time, and re-polls every 20 seconds.
+- `frontend/src/services/api/` — shared API client (with `apiGetHealth` accepting structured JSON on `503`) and health endpoint functions.
 - `frontend/src/services/api/chat.ts` — non-streaming authenticated chat helper for `POST /ai/chat`; the chat page no longer uses it.
 - `frontend/src/services/api/streamChat.ts` — SSE client for `POST /ai/chat/stream`; reads the response stream, parses `token`/`done`/`error` events, and accepts an `AbortSignal` to stop generation. It reads `VITE_API_BASE_URL` without the localhost fallback used elsewhere.
 - `frontend/src/services/api/ai.ts` — legacy helper for `/ai/generate`; that route is no longer registered and this helper is not used by the chat page.
@@ -73,7 +74,8 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/repositories/` — database access operations used by backend services.
 - `backend/app/repositories/user_repository.py` — user lookup by email or ID and user creation; it flushes changes but leaves transaction control to the service.
 - `backend/app/repositories/memory_repository.py` — creates memories and lists a user's memories newest-first; it only adds/flushes, so the service owns the transaction.
-- `backend/app/services/health_service.py` — database health-check business logic.
+- `backend/app/services/health_service.py` — database health check with latency (never raises, returns connected/disconnected), Ollama `/api/tags` health check verifying the configured model is available, application info (version, environment, Python version, uptime), and on-demand `SELECT COUNT` table counts. No database tables or migrations are used for monitoring.
+- `backend/app/services/metrics_service.py` — thread-safe in-memory counters for chat requests, chat errors, average latency, prompt/completion/total tokens, and summarization failures; resets on process restart and exposes `reset_metrics()` for tests.
 - `backend/app/services/memory_service.py` — validates memory type (`preference`, `fact`, `project`, `general`) and non-blank content, then commits the memory; also lists a user's memories.
 - `backend/app/services/chat_service.py` — creates conversations, checks ownership, summarizes older messages when the unsummarized history grows past 10, loads stored history plus the conversation summary and recent memories, persists user/assistant messages, and returns conversation ID, response, and token usage.
 - `backend/app/services/context_service.py` — estimates token counts (`4` chars/token) and selects the most recent conversation messages that fit within the model's context budget.
@@ -82,14 +84,21 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/services/streaming_chat_service.py` — async generator for streamed chat: creates or checks the conversation, persists the user message, loads the stored summary and 10 recent memories, yields `token`/`usage` events from the LLM stream, saves the assistant message only after a complete stream with usage, and rolls back on failure. It does not run automatic conversation summarization.
 - `backend/app/utils/sse.py` — `format_sse(event, data)` builds `event:`/`data:` SSE frames.
 - `backend/app/services/llm_service.py` — the non-streaming `generate_response()` applies context selection and prompt building, calls Ollama's `/api/chat` endpoint with `num_ctx` and `num_predict` options, and returns an `LLMResult` with assistant text and `LLMUsage`; `stream_response()` is the async-generator counterpart using `stream: true` that yields `token` and `usage` events.
+- `backend/app/evaluation/metrics.py` — `calculate_fact_coverage(response, expected_facts)` computes the fraction of expected facts found by case-insensitive substring matching; returns `0.0` when no facts are supplied.
+- `backend/app/evaluation/judge.py` — `evaluate_response(question, reference_answer, generated_answer)` asks Ollama's `/api/chat` for JSON scores (`correctness`, `relevance`, `completeness`, each an integer from 1 to 5) plus a string `reason`, using `temperature: 0` and `num_predict: 300`; malformed JSON, out-of-range scores, and invalid reasons raise `ValueError`.
+- `backend/app/evaluation/report.py` — `generate_report(results)` aggregates case count and averages for fact coverage, correctness, relevance, and completeness (rounded to two decimals); an empty result list returns `{"total_cases": 0}`.
+- `backend/app/evaluation/runner.py` — `run_evaluation()` loads `backend/evaluations/datasets/general_qa.json`, generates an answer for each question via `llm_service.generate_response()`, runs the judge and fact-coverage metric, and returns per-case results; `main()` prints the aggregate report and writes `evaluation-report.json` to the current working directory.
+- `backend/evaluations/datasets/general_qa.json` — evaluation dataset; each case has `id`, `question`, `reference_answer`, and `expected_facts`.
+- `backend/tests/unit/test_evaluation.py` — unit tests for fact coverage and report aggregation.
 - `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
 - `backend/app/logging_config.py` — application logging configuration.
 - `backend/app/services/` — service-layer code shared with or reused by routes.
 - `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, dotenv, Ruff, and test dependencies.
 - `backend/pyproject.toml` — Ruff line length, Python target version, and lint rules.
 - `backend/tests/conftest.py` — shared pytest fixtures: an SQLite test database with every model registered, a `client` with dependency overrides, a `db_session`, and a persisted `user` for tests that need a real `users.id`.
-- `backend/tests/unit/` — unit tests for authentication services, memory validation (`test_memory_service.py`), security helpers, context-window selection (`test_context_service.py`), and SSE frame formatting (`test_sse.py`).
+- `backend/tests/unit/` — unit tests for authentication services, memory validation (`test_memory_service.py`), security helpers, context-window selection (`test_context_service.py`), health checks (`test_health_service.py`), in-memory metrics (`test_metrics_service.py`), and SSE frame formatting (`test_sse.py`).
 - `backend/tests/integration/` — API tests for authentication, health, chat, and memory endpoints.
+- `backend/tests/integration/test_health.py` — covers application health, database/LLM health success and `503` failure responses, overview application info and table counts, and chat metrics for successful, failed, summarization-failure, and streaming requests. It resets in-memory metrics around each test.
 - `backend/tests/integration/test_chat.py` — covers authentication, conversation ownership, history forwarding, summarization thresholds, merged summaries across re-summarization, summary persistence across restarts, controlled model errors, message persistence across a simulated application restart, and streaming endpoints (SSE auth, ownership errors, error events, usage reporting, persistence, and rollback on mid-stream or missing-usage failures). Streaming tests patch `app.services.streaming_chat_service.stream_response` with an async generator yielding `token`/`usage` events.
 - `backend/tests/integration/test_memory.py` — verifies users cannot list or delete another user's memories.
 - `backend/pytest.ini` — pytest discovery options and `unit`/`integration` markers.
@@ -111,10 +120,10 @@ Generated dependencies such as `node_modules/`, `dist/`, virtual environments, a
 2. `frontend/src/main.tsx` imports global styles and mounts `app/App.tsx` inside React's `StrictMode`.
 3. `app/App.tsx` holds the access token in React state and provides it to routes through `AuthContext`.
 4. The `/` and `/chat` routes render the dashboard and chat page inside `AppLayout`; `/login` and `/register` render their standalone auth pages.
-5. `DashboardPage` includes `SystemHealth`, which uses `useSystemHealth()` to load application and database status in parallel.
-6. `services/api/health.ts` calls `apiGet()` for `/health` and `/health/database`.
+5. `DashboardPage` includes `SystemHealth`, which uses `useSystemHealth()` to load backend, database, Ollama, and overview data in parallel and re-polls every 20 seconds.
+6. `services/api/health.ts` calls `apiGetHealth()` for `/health`, `/health/database`, and `/health/llm` (accepting structured JSON on `503`) and `apiGet()` for `/health/overview`.
 7. The API client uses `VITE_API_BASE_URL`, falling back to `http://localhost:8000`, and rejects non-success HTTP responses.
-8. The health hook tracks loading, results, and errors; successful results are rendered as status badges.
+8. The health hook tracks loading, independent per-request errors, results, the last check time, and API response time; cards show status badges, latency, application info, table counts, and in-memory chat metrics.
 9. `ChatPage` reads the access token from `AuthContext`, sends messages through `services/api/streamChat.ts` to `POST /ai/chat/stream`, appends streamed tokens to the assistant message, and offers a Stop button that aborts the in-flight request via `AbortController`.
 
 The login page calls `login(email, password)`, calls `getCurrentUser()` for `/users/me` with `Authorization: Bearer <token>`, then stores the token in the in-memory context and redirects to the dashboard. The sidebar shows Sign Out while a token is present; signing out clears it and returns to the login page. Tokens are not written to `localStorage`; reloading the page clears the in-memory state. The registration page calls `register(email, password)` and links back to sign-in.
@@ -127,9 +136,9 @@ index.html
   -> app/App.tsx
   -> app/router.tsx
       -> / -> AppLayout -> DashboardPage -> SystemHealth
-          -> useSystemHealth -> services/api/health.ts
-          -> GET /health + GET /health/database
-          -> health state and status badges
+          -> useSystemHealth (polls every 20 s) -> services/api/health.ts
+          -> GET /health + GET /health/database + GET /health/llm + GET /health/overview
+          -> health state, latency, app info, counts, metrics and status badges
       -> /chat -> AppLayout -> ChatPage
           -> access token from AuthContext
           -> services/api/streamChat.ts -> POST /ai/chat/stream (SSE)
@@ -165,7 +174,9 @@ The frontend uses React Router for page routing and Tailwind CSS 4 through the V
 | ------ | ------------------ | ------------------------------------------------------------- |
 | `GET`  | `/`                | Returns a welcome message and running status                  |
 | `GET`  | `/health`          | Returns basic backend health                                  |
-| `GET`  | `/health/database` | Opens a database session and runs the database health service |
+| `GET`  | `/health/database` | Checks the database (`SELECT 1`) and returns status/latency (`503` when disconnected) |
+| `GET`  | `/health/llm`      | Checks Ollama `/api/tags` and whether the configured model is available (`503` when unhealthy) |
+| `GET`  | `/health/overview` | Returns application info/uptime, table counts, and in-memory chat metrics (`503` if counts fail) |
 | `POST` | `/auth/register`   | Creates a user account                                        |
 | `POST` | `/auth/login`      | Authenticates credentials and returns a JWT access token      |
 | `GET`  | `/users/me`        | Returns the authenticated user's profile                      |
@@ -185,7 +196,11 @@ The basic health endpoint returns:
 
 The database endpoint depends on `SessionDep`, defined in `dependencies.py`. `SessionDep` resolves `get_session()` from `database.py` and provides the route with a SQLModel `Session`.
 
-The route passes that session to `check_database_connection()` in `services/health_service.py`, which executes `SELECT 1`.
+The route passes that session to `check_database_connection()` in `services/health_service.py`, which executes `SELECT 1`, times it, and returns a connected flag plus latency. The route returns `200` with `{"status": "healthy", "database": "connected", "latency_ms": ...}` or `503` with `{"status": "unhealthy", "database": "disconnected", "latency_ms": ...}`. Unlike the previous behavior, a failed query now actually produces `503`.
+
+`GET /health/llm` calls `check_llm_health()`, which requests `{OLLAMA_BASE_URL}/api/tags` with a 5-second timeout, checks that `OLLAMA_MODEL` is in the returned model list (also accepting `<model>:latest` for untagged names), and returns reachability, model availability, and latency. It responds `200` when Ollama is reachable and the model is present, otherwise `503` with `"ollama": "connected" | "unreachable"` and `"model_available"`.
+
+`GET /health/overview` returns `application` (`status`, `name`, `version`, `environment`, `python_version`, and process `uptime_seconds`), `counts` (users, conversations, messages, memories via `SELECT COUNT`), and `llm_metrics` from `services/metrics_service.py`: total chat requests, errors, average latency, prompt/completion/total tokens, and summarization failures. Metrics are thread-safe in-process counters (no database table or migration) and reset when the backend restarts. `chat_service.py` records non-streaming success/error latencies and tokens and summarization failures; `streaming_chat_service.py` records streaming success/error latencies and tokens. Streaming still does not trigger automatic summarization.
 
 `database.py` creates the SQLAlchemy/SQLModel engine from the typed `DATABASE_URL` setting. `pool_pre_ping=True` verifies database connections before reuse.
 
@@ -226,12 +241,12 @@ Docker Compose reads `.env` for database credentials and URLs.
 2. The backend waits for PostgreSQL, applies `alembic upgrade head`, then starts Uvicorn on port `8000`. Startup tests are skipped by default (see `TEST_MODE` below).
 3. The frontend installs its dependencies and starts Vite on port `5173`.
 4. The browser loads the React application and router; the user can open the dashboard, chat, login, or registration route.
-5. The dashboard's `useSystemHealth()` requests `/health` and `/health/database` in parallel through the API client.
+5. The dashboard's `useSystemHealth()` requests `/health`, `/health/database`, `/health/llm`, and `/health/overview` in parallel through the API client and re-polls every 20 seconds.
 6. `main.py` configures FastAPI and forwards requests to `routes.py`.
 7. `/health/database` asks FastAPI's `SessionDep` dependency for a database session.
 8. `dependencies.py` calls `get_session()` from `database.py`.
-9. `health_service.py` executes `SELECT 1` through that session.
-10. JSON status travels back through the API client and health hook to update the dashboard badges.
+9. `health_service.py` executes `SELECT 1` through that session; `/health/llm` queries Ollama's `/api/tags`; `/health/overview` counts table rows and reads in-memory metrics.
+10. JSON status, latency, counts, and metrics travel back through the API client and health hook to update the dashboard cards.
 11. On `/login`, the frontend posts credentials to `/auth/login`, requests `/users/me` with a Bearer authorization header, then keeps the token in `AuthContext` memory and redirects to the dashboard.
 12. On `/register`, the frontend posts account details to `/auth/register`.
 13. On `/chat`, `ChatPage` sends a message and the in-memory Bearer token to `/ai/chat/stream` via `streamChat()`; the backend loads and persists conversation messages, attaches the stored summary and recent memories as system context, prepends the system prompt, streams token and usage events from Ollama through `host.docker.internal:11434`, and saves the assistant reply on completion; the page appends tokens as they arrive and can abort the request.
@@ -243,10 +258,12 @@ index.html
   -> main.tsx
   -> app/App.tsx -> app/router.tsx
   -> AppLayout -> DashboardPage -> SystemHealth
-  -> useSystemHealth
-  -> Promise.all([
-       apiGet("/health"),
-       apiGet("/health/database")
+  -> useSystemHealth (poll every 20 s)
+  -> Promise.allSettled([
+       apiGetHealth("/health"),
+       apiGetHealth("/health/database"),
+       apiGetHealth("/health/llm"),
+       apiGet("/health/overview")
      ])
   -> main.py
   -> routes.py
@@ -254,9 +271,17 @@ index.html
   -> /health/database
        -> dependencies.py (SessionDep)
        -> database.py (Session)
-       -> services/health_service.py (SELECT 1)
+       -> services/health_service.py (SELECT 1 + latency)
        -> PostgreSQL
-       -> JSON database status
+       -> JSON { status, database, latency_ms } (200/503)
+  -> /health/llm
+       -> services/health_service.py (GET Ollama /api/tags, model check)
+       -> JSON { status, ollama, model, model_available, latency_ms } (200/503)
+  -> /health/overview
+       -> dependencies.py (SessionDep) -> table counts (SELECT COUNT)
+       -> services/health_service.py (application info/uptime)
+       -> services/metrics_service.py (in-memory chat metrics)
+       -> JSON { application, counts, llm_metrics }
   -> React state
   -> rendered UI
 
@@ -291,6 +316,51 @@ POST /ai/memories -> memory_service.save_memory -> memory_repository.create -> c
 GET /ai/memories -> memory_service.get_memories -> current user's memories
 DELETE /ai/memories/{id} -> ownership check -> delete + commit
 ```
+
+## Evaluation
+
+`backend/app/evaluation/` contains a small evaluation harness that runs without the database or HTTP auth layer:
+
+1. `runner.py` reads `backend/evaluations/datasets/general_qa.json` (JSON list of `id`, `question`, `reference_answer`, and `expected_facts`).
+2. For each case it calls `llm_service.generate_response()` with a single user message containing the question.
+3. `metrics.calculate_fact_coverage()` measures how many `expected_facts` appear in the generated answer as case-insensitive substrings.
+4. `judge.evaluate_response()` prompts the configured Ollama model to score `correctness`, `relevance`, and `completeness` from 1 to 5 against the reference answer, returning JSON with a brief `reason`.
+5. `report.generate_report()` averages fact coverage and the three judge scores across cases.
+6. `runner.main()` prints the report and writes `{"report": ..., "results": [...]}` to `evaluation-report.json` in the current working directory (`backend/evaluation-report.json` when run from the bind-mounted backend container).
+
+Run the evaluation inside the backend container (Ollama must be running on the host with the configured model pulled):
+
+```bash
+docker compose exec backend python -m app.evaluation.runner
+```
+
+The evaluation uses the configured `OLLAMA_BASE_URL` and `OLLAMA_MODEL`, makes live LLM calls, and is not part of `pytest` or startup tests; its unit tests cover only the deterministic metric and report aggregation.
+
+### Known issue: judge score validation can abort the run (not fixed yet)
+
+`judge.evaluate_response()` validates that each score is a Python `int` from 1 to 5 and raises `ValueError(f"Invalid evaluation score: {metric}")` otherwise. With the default `llama3.2:1b` judge, Ollama's `format: "json"` only enforces valid JSON syntax, not the field types or ranges, so the live runner can fail with:
+
+```
+ValueError: Invalid evaluation score: correctness
+```
+
+Likely causes are string/float scores (`"4"`, `4.0`), `0` copied from the prompt's example JSON (the example uses `0` even though the instruction says 1–5), or missing/misnamed keys. The current error does not include the returned value or raw content, and `runner.main()` writes no report because one bad judge response aborts the whole run.
+
+Planned direction when fixed: enforce the judge schema through an Ollama JSON Schema `format` (required integer scores 1–5 and string `reason`), fix the contradictory example, include the bad value/case ID in errors, and add mocked unit tests for malformed judge output. Keep invalid output as an error rather than silently coercing it.
+
+### Why no evaluation framework yet?
+
+We are deliberately implementing the fundamentals ourselves before introducing frameworks.
+
+| Tool | Purpose |
+| --- | --- |
+| DeepEval | LLM testing and evaluation |
+| Ragas | RAG-specific evaluation |
+| LangSmith | Tracing and evaluation |
+| MLflow | Experiment tracking and model evaluation |
+| Promptfoo | Prompt testing and security evaluation |
+
+The current harness keeps the mechanics explicit: dataset loading, deterministic fact coverage, an LLM-as-judge prompt with schema validation, and report aggregation. These tools are candidates for later milestones when tracing, larger datasets, RAG-specific metrics, or experiment tracking are needed.
 
 ## Continuous integration
 
@@ -373,6 +443,14 @@ docker compose exec backend python -m pytest --cov=app --cov-report=term-missing
 ```
 
 These commands are the normal way to run the suite; the backend container does not run tests during startup unless `TEST_MODE` is set to `all`, `unit`, or `integration`.
+
+**Backend evaluation in Docker**
+
+```bash
+docker compose exec backend python -m app.evaluation.runner
+```
+
+This runs the dataset through live Ollama calls (both answer generation and judging) and writes `evaluation-report.json` to `backend/` via the Compose bind mount. It is separate from pytest and does not touch PostgreSQL.
 
 **Backend tests (local)**
 
@@ -541,8 +619,9 @@ For `.env`-only changes, `docker compose up -d backend` recreates the backend wi
 22. `backend/app/database.py`
 23. `backend/migrations/versions/`
 24. `backend/app/services/health_service.py` and `llm_service.py`
-25. `backend/tests/integration/test_chat.py` and `test_memory.py`
-26. `frontend/src/features/chat/ChatPage.tsx`, `frontend/src/services/api/streamChat.ts`, and `frontend/src/services/api/chat.ts`
+25. `backend/app/evaluation/metrics.py`, `judge.py`, `report.py`, and `runner.py`, plus `backend/evaluations/datasets/general_qa.json`
+26. `backend/tests/integration/test_chat.py` and `test_memory.py`
+27. `frontend/src/features/chat/ChatPage.tsx`, `frontend/src/services/api/streamChat.ts`, and `frontend/src/services/api/chat.ts`
 
 ## How to maintain this guide
 

@@ -1,13 +1,23 @@
-import { apiGet } from "./client";
+import { apiGet, apiGetHealth } from "./client";
 import type {
-  SystemHealth,
   DatabaseHealth,
+  LLMHealth,
+  SystemHealth,
+  SystemOverview,
 } from "../../types/api";
 
 export function getSystemHealth() {
-  return apiGet<SystemHealth>("/health");
+  return apiGetHealth<SystemHealth>("/health");
 }
 
 export function getDatabaseHealth() {
-  return apiGet<DatabaseHealth>("/health/database");
+  return apiGetHealth<DatabaseHealth>("/health/database");
+}
+
+export function getLlmHealth() {
+  return apiGetHealth<LLMHealth>("/health/llm");
+}
+
+export function getSystemOverview() {
+  return apiGet<SystemOverview>("/health/overview");
 }

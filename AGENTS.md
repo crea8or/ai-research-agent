@@ -6,13 +6,15 @@
 
 - Python 3.15+ and Node.js 26+ are required (Docker uses Python 3.15.2 and Node 26 Alpine). `backend/app/dependencies.py` uses Python 3.14+ unparenthesized `except A, B:` syntax; do not rewrite it for older interpreters.
 - Frontend: React 19, Vite 8, TypeScript 7, Tailwind 4, and **oxlint** (not ESLint). There is no frontend test runner.
-- Live chat needs Ollama on the host with the configured model pulled (`ollama pull llama3.2:1b` by default). Backend tests do not need it.
+- Live chat needs Ollama on the host with the configured model pulled (`ollama pull llama3.2:1b` by default). Backend tests do not need it; the evaluation runner does (it uses live Ollama for both answers and judging).
+- We are deliberately implementing evaluation fundamentals ourselves before introducing frameworks such as DeepEval, Ragas, LangSmith, MLflow, or Promptfoo; see `PROJECT_GUIDE.md` ("Why no evaluation framework yet?").
 - Settings load `.env` from the process CWD; `DATABASE_URL` and `JWT_SECRET_KEY` are required. Root `.env` is for Compose (hostnames `db` and `host.docker.internal`); local runs need `localhost` values or exported env vars. `.env.example` placeholders are not valid as-is (`JWT_ALGORITHM=hashing_algorithm` must be `HS256`).
 
 ## Backend commands (from `backend/`)
 
 - `python -m pytest` — all tests; `python -m pytest -m unit` / `-m integration` for one marker.
 - Single test: `python -m pytest tests/integration/test_chat.py::test_chat_creates_conversation`
+- Evaluation inside Compose: `docker compose exec backend python -m app.evaluation.runner` (live Ollama; reads `backend/evaluations/datasets/general_qa.json`, writes `backend/evaluation-report.json`).
 - `python -m ruff check app tests --fix`
 - `python -m ruff format app tests`
 - `python -m ruff check app tests && python -m ruff format --check app tests`
