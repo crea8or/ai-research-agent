@@ -1,0 +1,24 @@
+[
+  {
+    "id": "qa_001",
+    "question": "Who created Python?",
+    "reference_answer": "Guido van Rossum created Python.",
+    "expected_facts": ["Guido van Rossum"]
+  },
+  {
+    "id": "qa_002",
+    "question": "What is an LLM?",
+    "reference_answer": "An LLM is a large language model trained to process and generate language.",
+    "expected_facts": [
+      "Large language model",
+      "Process language",
+      "Generate language"
+    ]
+  },
+  {
+    "id": "qa_003",
+    "question": "What is RAG?",
+    "reference_answer": "RAG combines information retrieval with language model generation.",
+    "expected_facts": ["Information retrieval", "Language model generation"]
+  }
+]

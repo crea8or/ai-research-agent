@@ -18,7 +18,7 @@ FastAPI backend
   └─ HTTP → Ollama
 ```
 
-The project is at the application-foundation stage. User authentication, basic authenticated chat, token-budgeted context-window selection, token usage tracking, persistent per-user memories, automatic conversation summarization, and SSE streaming responses are implemented. Each chat request loads the conversation's stored summary plus the 10 most recently saved user memories and sends them as extra system context. When the unsummarized history exceeds 10 messages, older messages are folded into the stored summary and only the newest 4 previous messages are sent verbatim; subsequent summaries are merged into the existing one. The frontend chat page streams replies token by token through `POST /ai/chat/stream` and can abort an in-progress response. The dashboard polls backend, database, and Ollama health plus an application overview (uptime, table counts, and in-memory chat metrics) every 20 seconds. Conversation loading, improved token lifecycle, and Markdown rendering remain future milestones. Versioned prompt templates are also not implemented yet.
+The project is at the application-foundation stage. User authentication, basic authenticated chat, token-budgeted context-window selection, token usage tracking, persistent per-user memories, automatic conversation summarization, SSE streaming responses, and a lightweight evaluation harness are implemented. Each chat request loads the conversation's stored summary plus the 10 most recently saved user memories and sends them as extra system context. When the unsummarized history exceeds 10 messages, older messages are folded into the stored summary and only the newest 4 previous messages are sent verbatim; subsequent summaries are merged into the existing one. The frontend chat page streams replies token by token through `POST /ai/chat/stream` and can abort an in-progress response. The evaluation harness runs a small question-answer dataset through the LLM service, combines deterministic expected-fact coverage with an LLM-as-judge rubric, prints aggregate metrics, and writes a JSON report. The dashboard polls backend, database, and Ollama health plus an application overview (uptime, table counts, and in-memory chat metrics) every 20 seconds. Conversation loading, improved token lifecycle, and Markdown rendering remain future milestones. Versioned prompt templates are also not implemented yet.
 
 Today's implementation is the first working version, not the final production architecture. The following improvements are future work:
 
@@ -32,6 +32,7 @@ Today's implementation is the first working version, not the final production ar
 | Non-streaming `/ai/chat` endpoint | Unified chat transport |
 | Local Ollama | Pluggable model providers |
 | Basic error handling | Retry, timeout, and observability policies |
+| Hand-written evaluation harness (fact coverage + single-model judge) | Framework-backed evaluation, tracing, and experiment tracking |
 | Basic chat UI | Full conversation management |
 
 ## Folder structure
@@ -83,6 +84,12 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/services/streaming_chat_service.py` — async generator for streamed chat: creates or checks the conversation, persists the user message, loads the stored summary and 10 recent memories, yields `token`/`usage` events from the LLM stream, saves the assistant message only after a complete stream with usage, and rolls back on failure. It does not run automatic conversation summarization.
 - `backend/app/utils/sse.py` — `format_sse(event, data)` builds `event:`/`data:` SSE frames.
 - `backend/app/services/llm_service.py` — the non-streaming `generate_response()` applies context selection and prompt building, calls Ollama's `/api/chat` endpoint with `num_ctx` and `num_predict` options, and returns an `LLMResult` with assistant text and `LLMUsage`; `stream_response()` is the async-generator counterpart using `stream: true` that yields `token` and `usage` events.
+- `backend/app/evaluation/metrics.py` — `calculate_fact_coverage(response, expected_facts)` computes the fraction of expected facts found by case-insensitive substring matching; returns `0.0` when no facts are supplied.
+- `backend/app/evaluation/judge.py` — `evaluate_response(question, reference_answer, generated_answer)` asks Ollama's `/api/chat` for JSON scores (`correctness`, `relevance`, `completeness`, each an integer from 1 to 5) plus a string `reason`, using `temperature: 0` and `num_predict: 300`; malformed JSON, out-of-range scores, and invalid reasons raise `ValueError`.
+- `backend/app/evaluation/report.py` — `generate_report(results)` aggregates case count and averages for fact coverage, correctness, relevance, and completeness (rounded to two decimals); an empty result list returns `{"total_cases": 0}`.
+- `backend/app/evaluation/runner.py` — `run_evaluation()` loads `backend/evaluations/datasets/general_qa.json`, generates an answer for each question via `llm_service.generate_response()`, runs the judge and fact-coverage metric, and returns per-case results; `main()` prints the aggregate report and writes `evaluation-report.json` to the current working directory.
+- `backend/evaluations/datasets/general_qa.json` — evaluation dataset; each case has `id`, `question`, `reference_answer`, and `expected_facts`.
+- `backend/tests/unit/test_evaluation.py` — unit tests for fact coverage and report aggregation.
 - `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
 - `backend/app/logging_config.py` — application logging configuration.
 - `backend/app/services/` — service-layer code shared with or reused by routes.
@@ -310,6 +317,51 @@ GET /ai/memories -> memory_service.get_memories -> current user's memories
 DELETE /ai/memories/{id} -> ownership check -> delete + commit
 ```
 
+## Evaluation
+
+`backend/app/evaluation/` contains a small evaluation harness that runs without the database or HTTP auth layer:
+
+1. `runner.py` reads `backend/evaluations/datasets/general_qa.json` (JSON list of `id`, `question`, `reference_answer`, and `expected_facts`).
+2. For each case it calls `llm_service.generate_response()` with a single user message containing the question.
+3. `metrics.calculate_fact_coverage()` measures how many `expected_facts` appear in the generated answer as case-insensitive substrings.
+4. `judge.evaluate_response()` prompts the configured Ollama model to score `correctness`, `relevance`, and `completeness` from 1 to 5 against the reference answer, returning JSON with a brief `reason`.
+5. `report.generate_report()` averages fact coverage and the three judge scores across cases.
+6. `runner.main()` prints the report and writes `{"report": ..., "results": [...]}` to `evaluation-report.json` in the current working directory (`backend/evaluation-report.json` when run from the bind-mounted backend container).
+
+Run the evaluation inside the backend container (Ollama must be running on the host with the configured model pulled):
+
+```bash
+docker compose exec backend python -m app.evaluation.runner
+```
+
+The evaluation uses the configured `OLLAMA_BASE_URL` and `OLLAMA_MODEL`, makes live LLM calls, and is not part of `pytest` or startup tests; its unit tests cover only the deterministic metric and report aggregation.
+
+### Known issue: judge score validation can abort the run (not fixed yet)
+
+`judge.evaluate_response()` validates that each score is a Python `int` from 1 to 5 and raises `ValueError(f"Invalid evaluation score: {metric}")` otherwise. With the default `llama3.2:1b` judge, Ollama's `format: "json"` only enforces valid JSON syntax, not the field types or ranges, so the live runner can fail with:
+
+```
+ValueError: Invalid evaluation score: correctness
+```
+
+Likely causes are string/float scores (`"4"`, `4.0`), `0` copied from the prompt's example JSON (the example uses `0` even though the instruction says 1–5), or missing/misnamed keys. The current error does not include the returned value or raw content, and `runner.main()` writes no report because one bad judge response aborts the whole run.
+
+Planned direction when fixed: enforce the judge schema through an Ollama JSON Schema `format` (required integer scores 1–5 and string `reason`), fix the contradictory example, include the bad value/case ID in errors, and add mocked unit tests for malformed judge output. Keep invalid output as an error rather than silently coercing it.
+
+### Why no evaluation framework yet?
+
+We are deliberately implementing the fundamentals ourselves before introducing frameworks.
+
+| Tool | Purpose |
+| --- | --- |
+| DeepEval | LLM testing and evaluation |
+| Ragas | RAG-specific evaluation |
+| LangSmith | Tracing and evaluation |
+| MLflow | Experiment tracking and model evaluation |
+| Promptfoo | Prompt testing and security evaluation |
+
+The current harness keeps the mechanics explicit: dataset loading, deterministic fact coverage, an LLM-as-judge prompt with schema validation, and report aggregation. These tools are candidates for later milestones when tracing, larger datasets, RAG-specific metrics, or experiment tracking are needed.
+
 ## Continuous integration
 
 The `.github/workflows/ci.yml` workflow runs on pushes to `main` and pull requests targeting `main`.
@@ -391,6 +443,14 @@ docker compose exec backend python -m pytest --cov=app --cov-report=term-missing
 ```
 
 These commands are the normal way to run the suite; the backend container does not run tests during startup unless `TEST_MODE` is set to `all`, `unit`, or `integration`.
+
+**Backend evaluation in Docker**
+
+```bash
+docker compose exec backend python -m app.evaluation.runner
+```
+
+This runs the dataset through live Ollama calls (both answer generation and judging) and writes `evaluation-report.json` to `backend/` via the Compose bind mount. It is separate from pytest and does not touch PostgreSQL.
 
 **Backend tests (local)**
 
@@ -559,8 +619,9 @@ For `.env`-only changes, `docker compose up -d backend` recreates the backend wi
 22. `backend/app/database.py`
 23. `backend/migrations/versions/`
 24. `backend/app/services/health_service.py` and `llm_service.py`
-25. `backend/tests/integration/test_chat.py` and `test_memory.py`
-26. `frontend/src/features/chat/ChatPage.tsx`, `frontend/src/services/api/streamChat.ts`, and `frontend/src/services/api/chat.ts`
+25. `backend/app/evaluation/metrics.py`, `judge.py`, `report.py`, and `runner.py`, plus `backend/evaluations/datasets/general_qa.json`
+26. `backend/tests/integration/test_chat.py` and `test_memory.py`
+27. `frontend/src/features/chat/ChatPage.tsx`, `frontend/src/services/api/streamChat.ts`, and `frontend/src/services/api/chat.ts`
 
 ## How to maintain this guide
 

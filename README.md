@@ -57,6 +57,16 @@ cd backend
 python -m pytest
 ```
 
+## Evaluation
+
+The backend includes a lightweight evaluation harness that requires Ollama but no database or authentication. Run it inside the backend container:
+
+```bash
+docker compose exec backend python -m app.evaluation.runner
+```
+
+It generates answers for `backend/evaluations/datasets/general_qa.json`, scores expected-fact coverage and LLM-judge correctness/relevance/completeness, prints aggregate metrics, and writes `backend/evaluation-report.json`. See `PROJECT_GUIDE.md` for the flow and the rationale for implementing the fundamentals before adopting frameworks such as DeepEval, Ragas, LangSmith, MLflow, or Promptfoo.
+
 ## Project Status
 
 - Application foundation, health checks, and JWT authentication.
@@ -64,3 +74,4 @@ python -m pytest
 - Per-user long-term memories injected into chat prompts.
 - Automatic conversation summarization that preserves earlier facts.
 - Streaming AI chat responses via Server-Sent Events, with a Stop button in the UI.
+- Lightweight evaluation harness combining expected-fact coverage with an LLM-as-judge rubric.
