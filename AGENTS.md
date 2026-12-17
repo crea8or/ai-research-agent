@@ -28,6 +28,7 @@
 - Import new SQLModel models in `app/models/__init__.py` so Alembic autogenerate and test metadata include them (adding a name only to `__all__` is not enough; this is why `Memory` was once invisible to autogenerate). Tests build schema from metadata, not migrations.
 - Chat context is built in `chat_service.py`: when unsummarized messages exceed `MAX_UNSUMMARIZED_MESSAGES` (10), all but the newest `RECENT_MESSAGES_KEPT` (4) are summarized into `Conversation.summary` and `summarized_message_count` advances. Summaries are merged, not replaced. `prompt_service.build_messages(history, summary, memories)` then adds the base system prompt, an optional second system message with summary and up to 10 recent memories, and the history.
 - `POST /ai/chat/stream` (in `streaming_chat_service.py`) streams SSE events (`token`, `usage`, `done`, `error`) via `utils/sse.py`; auth/request errors return normal HTTP status codes, but ownership and generation failures become SSE `error` events. It saves the assistant message only after a `usage` event, rolls back on failure, and **does not run automatic conversation summarization** — keep that in mind when changing chat behavior. Streaming tests patch `app.services.streaming_chat_service.stream_response` with async generators yielding `token`/`usage` dicts.
+- `embedding_service.generate_embeddings()` is standalone (no route, DB table, or chat/memory caller yet); it calls Ollama `/api/embed` with `OLLAMA_EMBEDDING_MODEL`/`EMBEDDING_DIMENSIONS` (`nomic-embed-text`/`768`) and needs `ollama pull nomic-embed-text`. Because `pytest-asyncio` is not installed, async tests run coroutines with `asyncio.run()` in sync test functions.
 
 ## Database changes
 
@@ -50,5 +51,4 @@
 - Restart for startup changes with `docker compose restart backend`. Recreate the backend after `.env` changes (for example `docker compose up -d --force-recreate backend`); add `--build` for Dockerfile or entrypoint changes.
 - `docker compose down -v` deletes all PostgreSQL data and registered accounts.
 - CI (`.github/workflows/ci.yml`) runs on main pushes and PRs to main: backend migration check + Ruff + pytest; frontend `npm ci`, lint, and build. Feature-branch pushes alone do not trigger it.
-- A CI split into parallel `backend-checks`, `backend-tests`, `backend-postgres` (PostgreSQL migrations + `alembic check`; pytest stays on SQLite), and `frontend-checks` jobs is planned but not implemented. See `PROJECT_GUIDE.md` ("Planned CI split").
 - Optional Ruff pre-commit hook: `git config core.hooksPath .githooks` once per clone (requires local `python -m ruff`). It auto-fixes and blocks the commit until fixes are staged.
