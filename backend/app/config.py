@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
     ollama_base_url: str = "http://host.docker.internal:11434"
     ollama_model: str = "llama3.2:1b"
+    ollama_embedding_model: str = "nomic-embed-text"
+    embedding_dimensions: int = 768
 
 
 @lru_cache
