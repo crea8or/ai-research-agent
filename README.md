@@ -27,9 +27,10 @@ using open-source technologies.
 1. Clone the repository.
 2. Copy `.env.example` to `.env`.
 3. Configure local environment variables.
-4. Install and start Ollama, then pull the configured model:
+4. Install and start Ollama, then pull the configured models:
 
    ollama pull llama3.2:1b
+   ollama pull nomic-embed-text
 
 5. Run:
 
@@ -42,30 +43,9 @@ using open-source technologies.
 - API Documentation: http://localhost:8000/docs
 - Database: localhost:5432
 
-## Tests
+## Tests and evaluation
 
-Backend tests do not run during container startup by default. Run them in CI or on demand:
-
-```bash
-docker compose exec backend python -m pytest
-```
-
-To make startup tests a hard gate instead, set `TEST_MODE=all` (or `unit`/`integration`) in `.env`; a failing test then prevents the backend from starting. Local runs use SQLite and do not need PostgreSQL or Ollama:
-
-```bash
-cd backend
-python -m pytest
-```
-
-## Evaluation
-
-The backend includes a lightweight evaluation harness that requires Ollama but no database or authentication. Run it inside the backend container:
-
-```bash
-docker compose exec backend python -m app.evaluation.runner
-```
-
-It generates answers for `backend/evaluations/datasets/general_qa.json`, scores expected-fact coverage and LLM-judge correctness/relevance/completeness, prints aggregate metrics, and writes `backend/evaluation-report.json`. See `PROJECT_GUIDE.md` for the flow and the rationale for implementing the fundamentals before adopting frameworks such as DeepEval, Ragas, LangSmith, MLflow, or Promptfoo.
+Backend tests use SQLite and do not require PostgreSQL or Ollama; they run in CI or on demand, and `TEST_MODE` can make them a startup gate. The evaluation harness uses live Ollama, scores the dataset, and writes `backend/evaluation-report.json`. Commands and details for both are in [PROJECT_GUIDE.md](PROJECT_GUIDE.md).
 
 ## Project Status
 
@@ -74,4 +54,5 @@ It generates answers for `backend/evaluations/datasets/general_qa.json`, scores 
 - Per-user long-term memories injected into chat prompts.
 - Automatic conversation summarization that preserves earlier facts.
 - Streaming AI chat responses via Server-Sent Events, with a Stop button in the UI.
+- Local text embeddings via Ollama `nomic-embed-text` (service only; not yet used for memory retrieval).
 - Lightweight evaluation harness combining expected-fact coverage with an LLM-as-judge rubric.
