@@ -2,6 +2,8 @@ import os
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import text
+from sqlalchemy.engine import make_url
 from sqlalchemy.pool import StaticPool
 from sqlmodel import Session, SQLModel, create_engine
 
@@ -51,6 +53,38 @@ def client(test_engine):
 def db_session(test_engine):
     with Session(test_engine) as session:
         yield session
+
+
+@pytest.fixture
+def pg_session():
+    database_url = os.getenv("TEST_DATABASE_URL")
+    if not database_url:
+        pytest.skip("TEST_DATABASE_URL is not set")
+
+    database_name = make_url(database_url).database or ""
+    if not database_name.endswith("_test"):
+        pytest.fail(
+            "TEST_DATABASE_URL must point to a dedicated database ending in '_test'"
+        )
+
+    # Import the package so every model table is registered, including chunks.
+    import app.models  # noqa: F401
+
+    engine = create_engine(database_url)
+
+    with engine.begin() as connection:
+        connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+
+    # Start each test from a clean schema, but leave the final test's committed
+    # rows in place so they can be inspected with SQL after the test run.
+    SQLModel.metadata.drop_all(engine)
+    SQLModel.metadata.create_all(engine)
+
+    try:
+        with Session(engine) as session:
+            yield session
+    finally:
+        engine.dispose()
 
 
 @pytest.fixture

@@ -4,11 +4,21 @@ from sqlalchemy import engine_from_config
 from sqlalchemy import pool
 
 from alembic import context
-
+from pgvector.sqlalchemy import Vector
 from sqlmodel import SQLModel
 
+import app.models  # noqa: F401
 from app.config import get_settings
-from app.models.user import User
+
+
+def compare_type(
+    context, inspected_column, metadata_column, inspected_type, metadata_type
+):
+    # SQLite (used by CI) does not have a vector type and reflects it as NUMERIC.
+    if context.dialect.name != "postgresql" and isinstance(metadata_type, Vector):
+        return False
+    return None
+
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -34,6 +44,7 @@ config.set_main_option(
     "sqlalchemy.url",
     get_settings().database_url.replace("%", "%%"),
 )
+
 
 def run_migrations_offline() -> None:
     """Run migrations in 'offline' mode.
@@ -74,7 +85,9 @@ def run_migrations_online() -> None:
 
     with connectable.connect() as connection:
         context.configure(
-            connection=connection, target_metadata=target_metadata
+            connection=connection,
+            target_metadata=target_metadata,
+            compare_type=compare_type,
         )
 
         with context.begin_transaction():
