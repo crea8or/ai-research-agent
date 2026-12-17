@@ -1,11 +1,12 @@
+import asyncio
+
 import pytest
 
 from app.services.embedding_service import generate_embeddings
 
 
 @pytest.mark.unit
-@pytest.mark.asyncio
-async def test_generate_embeddings(monkeypatch):
+def test_generate_embeddings(monkeypatch):
 
     class MockResponse:
         def raise_for_status(self):
@@ -40,11 +41,13 @@ async def test_generate_embeddings(monkeypatch):
         MockClient,
     )
 
-    embeddings = await generate_embeddings(
-        [
-            "What is RAG?",
-            "What are embeddings?",
-        ]
+    embeddings = asyncio.run(
+        generate_embeddings(
+            [
+                "What is RAG?",
+                "What are embeddings?",
+            ]
+        )
     )
 
     assert len(embeddings) == 2
@@ -52,9 +55,8 @@ async def test_generate_embeddings(monkeypatch):
 
 
 @pytest.mark.unit
-@pytest.mark.asyncio
-async def test_empty_input():
+def test_empty_input():
 
-    result = await generate_embeddings([])
+    result = asyncio.run(generate_embeddings([]))
 
     assert result == []
