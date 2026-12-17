@@ -65,6 +65,7 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/models/user.py` — SQLModel user table with a unique email column.
 - `backend/app/models/conversation.py` and `backend/app/models/message.py` — persistent conversation ownership, an optional `summary`, the number of messages already folded into that summary (`summarized_message_count`), and ordered chat messages.
 - `backend/app/models/memory.py` — per-user long-term memory records (`content`, `memory_type`, `created_at`).
+- `backend/app/models/document_chunk.py` — per-user document chunks (`document_id`, `content`, `metadata`, `created_at`) with a `vector(768)` embedding (`pgvector`) indexed by an `hnsw` cosine-distance index on PostgreSQL; `user_id` and `document_id` are also indexed. It is imported in `app/models/__init__.py`.
 - `backend/app/schemas/auth.py` — Pydantic request and response schemas for registration and login.
 - `backend/app/schemas/chat.py` — chat request and response schemas, including conversation, message, and token-usage fields (`prompt_tokens`, `completion_tokens`, `total_tokens`).
 - `backend/app/schemas/memory.py` — memory creation (1–2000 characters) and response schemas.
@@ -77,7 +78,7 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/services/health_service.py` — database health check with latency (never raises, returns connected/disconnected), Ollama `/api/tags` health check verifying the configured model is available, application info (version, environment, Python version, uptime), and on-demand `SELECT COUNT` table counts. No database tables or migrations are used for monitoring.
 - `backend/app/services/metrics_service.py` — thread-safe in-memory counters for chat requests, chat errors, average latency, prompt/completion/total tokens, and summarization failures; resets on process restart and exposes `reset_metrics()` for tests.
 - `backend/app/services/memory_service.py` — validates memory type (`preference`, `fact`, `project`, `general`) and non-blank content, then commits the memory; also lists a user's memories.
-- `backend/app/services/embedding_service.py` — local text embeddings through Ollama's `/api/embed` using `OLLAMA_EMBEDDING_MODEL` (default `nomic-embed-text`). `generate_embeddings(texts, task="document" | "query")` prefixes inputs with `search_document:` or `search_query:`, returns `[]` for empty input, rejects other tasks, and validates result count and each vector's length against `EMBEDDING_DIMENSIONS` (768). `generate_document_embedding()` and `generate_query_embedding()` return a single vector. It has no HTTP route, database table, or chat/memory caller yet.
+- `backend/app/services/embedding_service.py` — local text embeddings through Ollama's `/api/embed` using `OLLAMA_EMBEDDING_MODEL` (default `nomic-embed-text`). `generate_embeddings(texts, task="document" | "query")` prefixes inputs with `search_document:` or `search_query:`, returns `[]` for empty input, rejects other tasks, and validates result count and each vector's length against `EMBEDDING_DIMENSIONS` (768). `generate_document_embedding()` and `generate_query_embedding()` return a single vector. It has no HTTP route or chat/memory caller yet; document chunks are stored in `document_chunks` with a `vector(768)` embedding.
 - `backend/app/services/chat_service.py` — creates conversations, checks ownership, summarizes older messages when the unsummarized history grows past 10, loads stored history plus the conversation summary and recent memories, persists user/assistant messages, and returns conversation ID, response, and token usage.
 - `backend/app/services/context_service.py` — estimates token counts (`4` chars/token) and selects the most recent conversation messages that fit within the model's context budget.
 - `backend/app/services/prompt_service.py` — builds the system prompt, appends supplied summary and memory context as a second system message, then appends the selected history.
@@ -96,9 +97,10 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/services/` — service-layer code shared with or reused by routes.
 - `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, dotenv, Ruff, and test dependencies.
 - `backend/pyproject.toml` — Ruff line length, Python target version, and lint rules.
-- `backend/tests/conftest.py` — shared pytest fixtures: an SQLite test database with every model registered, a `client` with dependency overrides, a `db_session`, and a persisted `user` for tests that need a real `users.id`.
+- `backend/tests/conftest.py` — shared pytest fixtures: an SQLite test database with every model registered, a `client` with dependency overrides, a `db_session`, a persisted `user` for tests that need a real `users.id`, and a PostgreSQL/pgvector `pg_session` enabled by `TEST_DATABASE_URL` (it enables the `vector` extension, drops and recreates tables before each test so every test starts clean, and requires a dedicated database whose name ends in `_test`; the last test's committed rows remain inspectable after the run, and vector tests skip locally when the variable is unset).
 - `backend/tests/unit/` — unit tests for authentication services, memory validation (`test_memory_service.py`), embedding generation (`test_embedding_service.py`), security helpers, context-window selection (`test_context_service.py`), health checks (`test_health_service.py`), in-memory metrics (`test_metrics_service.py`), and SSE frame formatting (`test_sse.py`).
-- `backend/tests/integration/` — API tests for authentication, health, chat, and memory endpoints.
+- `backend/tests/integration/` — API tests for authentication, health, chat, and memory endpoints, plus PostgreSQL/pgvector vector-repository tests.
+- `backend/tests/integration/test_vector_repository.py` — runs against `pg_session`; covers empty chunk lists, mismatched chunk/embedding counts, invalid document and query embedding dimensions, per-user search isolation, no results for users without documents, similarity ordering, and `limit` truncation.
 - `backend/tests/integration/test_health.py` — covers application health, database/LLM health success and `503` failure responses, overview application info and table counts, and chat metrics for successful, failed, summarization-failure, and streaming requests. It resets in-memory metrics around each test.
 - `backend/tests/integration/test_chat.py` — covers authentication, conversation ownership, history forwarding, summarization thresholds, merged summaries across re-summarization, summary persistence across restarts, controlled model errors, message persistence across a simulated application restart, and streaming endpoints (SSE auth, ownership errors, error events, usage reporting, persistence, and rollback on mid-stream or missing-usage failures). Streaming tests patch `app.services.streaming_chat_service.stream_response` with an async generator yielding `token`/`usage` events.
 - `backend/tests/integration/test_memory.py` — verifies users cannot list or delete another user's memories.
@@ -295,7 +297,7 @@ The current harness keeps the mechanics explicit: dataset loading, deterministic
 
 The `.github/workflows/ci.yml` workflow runs on pushes to `main` and pull requests targeting `main`.
 
-- **Backend checks** use Python 3.15, install `backend/requirements.txt`, apply migrations to a temporary SQLite database and run `alembic check`, run `ruff check app tests` and `ruff format --check app tests`, then run `pytest`.
+- **Backend checks** use Python 3.15, install `backend/requirements.txt`, apply migrations to a temporary SQLite database and run `alembic check`, run `ruff check app tests` and `ruff format --check app tests`, then run `pytest` with a `pgvector/pgvector:pg16` service and `TEST_DATABASE_URL` so the vector-repository integration tests execute.
 - **Frontend checks** use Node.js 26, install dependencies with `npm ci`, then run `npm run lint` and `npm run build`.
 - The workflow uses `actions/checkout@v5`, `actions/setup-python@v6`, and `actions/setup-node@v5`, which use Node.js 24.
 
@@ -323,6 +325,7 @@ Copy `.env.example` to `.env`, then configure:
 - `OLLAMA_MODEL` — Ollama model name. The default is `llama3.2:1b`.
 - `OLLAMA_EMBEDDING_MODEL` — Ollama embedding model name used by `embedding_service.py`. The default is `nomic-embed-text` (pull it with `ollama pull nomic-embed-text`).
 - `EMBEDDING_DIMENSIONS` — expected length of each returned embedding vector. The default is `768`, matching `nomic-embed-text`; mismatched vectors raise `ValueError`.
+- `TEST_DATABASE_URL` — optional test-only PostgreSQL URL used by the `pg_session` fixture for vector integration tests. It must name a dedicated database ending in `_test`; when unset, those tests are skipped. CI sets it to the pgvector service database.
 
 Inside Docker, the backend uses host `db` for PostgreSQL and `host.docker.internal` for Ollama. In the browser, the frontend uses `localhost:8000`. Ollama must be running on the host and have the configured model pulled before `/ai/chat` can succeed.
 
@@ -381,7 +384,7 @@ cd backend
 python -m pytest
 ```
 
-The test setup supplies test-only settings and uses SQLite, so local test runs do not require your application's `DATABASE_URL`.
+The test setup supplies test-only settings and uses SQLite, so local test runs do not require your application's `DATABASE_URL`. Vector-repository integration tests additionally need `TEST_DATABASE_URL` pointing at a dedicated PostgreSQL/pgvector database whose name ends in `_test`; otherwise those tests are skipped. The fixture creates the `vector` extension and recreates the tables in that test database.
 
 **Backend setup and migrations (local)**
 
@@ -442,7 +445,7 @@ docker compose exec backend alembic upgrade head
 docker compose exec backend alembic current
 ```
 
-Use `alembic current` to check the revision applied to your database. The chat schema migrations add the `conversations` and `messages` tables, and revision `46959bd31dbc` adds the `memories` table plus `conversations.summary` and `conversations.summarized_message_count` (server default `0`, so existing conversations upgrade cleanly). Duplicate-email rejection and transaction rollback were also verified against PostgreSQL using temporary records, which were cleaned up. A dedicated PostgreSQL integration-test job is not yet part of CI.
+Use `alembic current` to check the revision applied to your database. The chat schema migrations add the `conversations` and `messages` tables, and revision `46959bd31dbc` adds the `memories` table plus `conversations.summary` and `conversations.summarized_message_count` (server default `0`, so existing conversations upgrade cleanly). Revision `c65c0c6ed487` adds `document_chunks` with a `vector(768)` embedding, a foreign key to `users.id`, indexes on `user_id` and `document_id`, and an HNSW cosine-distance index (`ix_document_chunks_embedding_hnsw`) on PostgreSQL. On PostgreSQL its `upgrade()` runs `CREATE EXTENSION IF NOT EXISTS vector` before creating the table so the `vector` type exists; this requires the target database role to be allowed to install the extension (the Compose image is `pgvector/pgvector:pg16`). On SQLite, where the vector type is unavailable, the extension statement is skipped, the migration creates a regular index, and `migrations/env.py` skips vector type comparison so `alembic check` stays clean. Duplicate-email rejection and transaction rollback were also verified against PostgreSQL using temporary records, which were cleaned up. Vector-repository integration tests run against a `pgvector/pgvector:pg16` service in CI using `TEST_DATABASE_URL`; the test fixture enables the `vector` extension in that dedicated test database.
 
 **Model discovery:** `backend/migrations/env.py` autogenerates from `SQLModel.metadata`, which is populated by `app/models/__init__.py`. A model that is imported nowhere is silently skipped by autogenerate and absent from `alembic check`, so keep every new model imported in that package.
 
