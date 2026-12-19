@@ -27,12 +27,17 @@ using open-source technologies.
 1. Clone the repository.
 2. Copy `.env.example` to `.env`.
 3. Configure local environment variables.
-4. Install and start Ollama, then pull the configured models:
+4. Enable the repository Git hooks (requires Python; install `backend/requirements.txt` locally so pre-commit can run Ruff):
+
+   python scripts/install_hooks.py
+
+   Pre-commit verifies Ruff formatting/lint and documentation freshness (`scripts/check_docs.py`) before each commit.
+5. Install and start Ollama, then pull the configured models:
 
    ollama pull llama3.2:1b
    ollama pull nomic-embed-text
 
-5. Run:
+6. Run:
 
    docker compose up --build
 

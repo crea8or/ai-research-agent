@@ -80,10 +80,13 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/repositories/` — database access operations used by backend services.
 - `backend/app/repositories/user_repository.py` — user lookup by email or ID and user creation; it flushes changes but leaves transaction control to the service.
 - `backend/app/repositories/memory_repository.py` — creates memories and lists a user's memories newest-first; it only adds/flushes, so the service owns the transaction.
+- `backend/app/repositories/document_repository.py` — creates/lists user documents, updates status/chunk count, and deletes a document with its chunks.
+- `backend/app/repositories/vector_repository.py` — validates chunk/embedding counts and dimensions, inserts `document_chunks`, and performs per-user cosine-distance similarity search.
 - `backend/app/services/health_service.py` — database health check with latency (never raises, returns connected/disconnected), Ollama `/api/tags` health check verifying the configured model is available, application info (version, environment, Python version, uptime), and on-demand `SELECT COUNT` table counts. No database tables or migrations are used for monitoring.
 - `backend/app/services/metrics_service.py` — thread-safe in-memory counters for chat requests, chat errors, average latency, prompt/completion/total tokens, and summarization failures; resets on process restart and exposes `reset_metrics()` for tests.
 - `backend/app/services/memory_service.py` — validates memory type (`preference`, `fact`, `project`, `general`) and non-blank content, then commits the memory; also lists a user's memories.
-- `backend/app/services/embedding_service.py` — local text embeddings through Ollama's `/api/embed` using `OLLAMA_EMBEDDING_MODEL` (default `nomic-embed-text`). `generate_embeddings(texts, task="document" | "query")` prefixes inputs with `search_document:` or `search_query:`, returns `[]` for empty input, rejects other tasks, and validates result count and each vector's length against `EMBEDDING_DIMENSIONS` (768). `generate_document_embedding()` and `generate_query_embedding()` return a single vector. It has no HTTP route or chat/memory caller yet; document chunks are stored in `document_chunks` with a `vector(768)` embedding.
+- `backend/app/services/embedding_service.py` — local text embeddings through Ollama's `/api/embed` using `OLLAMA_EMBEDDING_MODEL` (default `nomic-embed-text`). `generate_embeddings(texts, task="document" | "query")` prefixes inputs with `search_document:` or `search_query:`, returns `[]` for empty input, rejects other tasks, and validates result count and each vector's length against `EMBEDDING_DIMENSIONS` (768). `generate_document_embedding()` and `generate_query_embedding()` return a single vector. Document ingestion uses it to embed chunks stored in `document_chunks`; chat/memory retrieval does not call it yet.
+- `backend/app/services/vector_service.py` — `search_documents(session, user_id, query, limit=5)` embeds a query with `generate_query_embedding()` and delegates per-user similarity search to `vector_repository.search_similar_chunks()`; no HTTP route calls it yet.
 - `backend/app/services/chat_service.py` — creates conversations, checks ownership, summarizes older messages when the unsummarized history grows past 10, loads stored history plus the conversation summary and recent memories, persists user/assistant messages, and returns conversation ID, response, and token usage.
 - `backend/app/services/context_service.py` — estimates token counts (`4` chars/token) and selects the most recent conversation messages that fit within the model's context budget.
 - `backend/app/services/prompt_service.py` — builds the system prompt, appends supplied summary and memory context as a second system message, then appends the selected history.
@@ -103,15 +106,18 @@ Today's implementation is the first working version, not the final production ar
 - `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, dotenv, Ruff, and test dependencies.
 - `backend/pyproject.toml` — Ruff line length, Python target version, and lint rules.
 - `backend/tests/conftest.py` — shared pytest fixtures: an SQLite test database with every model registered, a `client` with dependency overrides, a `db_session`, a persisted `user` for tests that need a real `users.id`, and a PostgreSQL/pgvector `pg_session` enabled by `TEST_DATABASE_URL` (it enables the `vector` extension, drops and recreates tables before each test so every test starts clean, and requires a dedicated database whose name ends in `_test`; the last test's committed rows remain inspectable after the run, and vector tests skip locally when the variable is unset).
-- `backend/tests/unit/` — unit tests for authentication services, memory validation (`test_memory_service.py`), embedding generation (`test_embedding_service.py`), security helpers, context-window selection (`test_context_service.py`), health checks (`test_health_service.py`), in-memory metrics (`test_metrics_service.py`), and SSE frame formatting (`test_sse.py`).
-- `backend/tests/integration/` — API tests for authentication, health, chat, and memory endpoints, plus PostgreSQL/pgvector vector-repository tests.
+- `backend/tests/unit/` — unit tests for authentication services (`test_auth_service.py`), memory validation (`test_memory_service.py`), embedding generation (`test_embedding_service.py`), security helpers (`test_security.py`), context-window selection (`test_context_service.py`), health checks (`test_health_service.py`), in-memory metrics (`test_metrics_service.py`), document extraction/chunking (`test_document_extraction_service.py`, `test_chunking_service.py`), evaluation, and SSE frame formatting (`test_sse.py`).
+- `backend/tests/integration/` — API tests for authentication (`test_auth.py`), health, chat, memory, and document endpoints, plus PostgreSQL/pgvector vector-repository and document-ingestion tests.
 - `backend/tests/integration/test_vector_repository.py` — runs against `pg_session`; covers empty chunk lists, mismatched chunk/embedding counts, invalid document and query embedding dimensions, per-user search isolation, no results for users without documents, similarity ordering, and `limit` truncation.
 - `backend/tests/integration/test_health.py` — covers application health, database/LLM health success and `503` failure responses, overview application info and table counts, and chat metrics for successful, failed, summarization-failure, and streaming requests. It resets in-memory metrics around each test.
 - `backend/tests/integration/test_chat.py` — covers authentication, conversation ownership, history forwarding, summarization thresholds, merged summaries across re-summarization, summary persistence across restarts, controlled model errors, message persistence across a simulated application restart, and streaming endpoints (SSE auth, ownership errors, error events, usage reporting, persistence, and rollback on mid-stream or missing-usage failures). Streaming tests patch `app.services.streaming_chat_service.stream_response` with an async generator yielding `token`/`usage` events.
 - `backend/tests/integration/test_memory.py` — verifies users cannot list or delete another user's memories.
+- `backend/tests/integration/test_auth.py` — covers registration, duplicate registration, login, invalid login, and protected-route token handling.
 - `backend/tests/integration/test_documents.py` — covers document upload auth, extension/size/empty/content validation, chunked ingestion with mocked embeddings, and per-user document listing isolation.
 - `backend/tests/integration/test_document_ingestion.py` — runs `ingest_document()` against the `pg_session` PostgreSQL/pgvector test database; covers persisted document status/chunk metadata/embeddings on success and `failed` document status with no persisted chunks when extraction or embedding generation fails (skipped locally when `TEST_DATABASE_URL` is unset).
 - `backend/tests/unit/test_document_extraction_service.py` — covers TXT/PDF extraction validation (UTF-8 BOM handling, invalid UTF-8, NUL bytes, wrong PDF header, unsupported extension).
+- `backend/tests/unit/test_auth_service.py` — covers user registration, duplicate registration rejection, and credential authentication.
+- `backend/tests/unit/test_security.py` — covers password hashing/verification and JWT creation/validation.
 - `backend/tests/unit/test_chunking_service.py` — covers text cleaning, chunk splitting/overlap, empty input, and invalid overlap validation.
 - `backend/pytest.ini` — pytest discovery options and `unit`/`integration` markers.
 - `backend/docker-entrypoint.sh` — applies migrations, optionally runs the configured test suite and coverage, then starts Uvicorn.
@@ -121,7 +127,11 @@ Today's implementation is the first working version, not the final production ar
 - `docker-compose.yml` — starts the frontend, backend, and database. The backend service also receives optional startup test and coverage settings and exposes `host.docker.internal` for the Ollama process running on the host.
 - `.github/workflows/ci.yml` — GitHub Actions workflow for backend lint/tests and frontend lint/build checks.
 - `.env.example` — environment/configuration template.
-- `AGENTS.md` — concise repository guidance for coding agents.
+- `AGENTS.md` — concise repository guidance for coding agents, including the documentation sync checklist.
+- `CLAUDE.md` — Claude Code bridge that imports `AGENTS.md`.
+- `.opencode/command/sync-docs.md` — OpenCode `/sync-docs` command for a docs review/update pass.
+- `scripts/check_docs.py` — dependency-free docs freshness checker used locally, by the pre-commit hook, and in CI.
+- `scripts/install_hooks.py` — idempotent setup script that sets `core.hooksPath=.githooks` (and the POSIX executable bit) to enable the pre-commit hook for the current clone.
 - `README.md` — setup summary and service URLs.
 
 Generated dependencies such as `node_modules/`, `dist/`, virtual environments, and `.env` are excluded from Git.
@@ -310,7 +320,7 @@ The current harness keeps the mechanics explicit: dataset loading, deterministic
 
 The `.github/workflows/ci.yml` workflow runs on pushes to `main` and pull requests targeting `main`.
 
-- **Backend checks** use Python 3.15, install `backend/requirements.txt`, apply migrations to a temporary SQLite database and run `alembic check`, run `ruff check app tests` and `ruff format --check app tests`, then run `pytest` with a `pgvector/pgvector:pg16` service and `TEST_DATABASE_URL` so the vector-repository integration tests execute.
+- **Backend checks** use Python 3.15, install `backend/requirements.txt`, apply migrations to a temporary SQLite database and run `alembic check`, run `ruff check app tests` and `ruff format --check app tests`, run `python ../scripts/check_docs.py` to catch undocumented routes/models/services/tests/env vars, then run `pytest` with a `pgvector/pgvector:pg16` service and `TEST_DATABASE_URL` so the vector-repository and document-ingestion integration tests execute.
 - **Frontend checks** use Node.js 26, install dependencies with `npm ci`, then run `npm run lint` and `npm run build`.
 - The workflow uses `actions/checkout@v5`, `actions/setup-python@v6`, and `actions/setup-node@v5`, which use Node.js 24.
 
@@ -326,6 +336,7 @@ Copy `.env.example` to `.env`, then configure:
 - `DATABASE_URL`
 - `VITE_API_BASE_URL`
 - `APP_NAME`
+- `DESCRIPTION`
 - `APP_VERSION`
 - `ENVIRONMENT`
 - `FRONTEND_URL`
@@ -466,11 +477,11 @@ Use `alembic current` to check the revision applied to your database. The chat s
 
 **Backend lint and formatting (local)**
 
-Install the backend dependencies, then enable the repository's pre-commit hook once per clone. Before a commit, it runs Ruff formatting and safe lint auto-fixes, then verifies both checks. If Ruff changes files, the hook pauses the commit so you can review and stage those changes before retrying. Any remaining non-fixable issues must be corrected before the commit can proceed.
+Install the backend dependencies, then enable the repository's pre-commit hook once per clone with `python scripts/install_hooks.py` (equivalent to `git config core.hooksPath .githooks`, plus the hook executable bit on POSIX). Before a commit, it runs Ruff formatting and safe lint auto-fixes, then verifies both checks. If Ruff changes files, the hook pauses the commit so you can review and stage those changes before retrying. Any remaining non-fixable issues must be corrected before the commit can proceed. After Ruff passes, the hook runs `python scripts/check_docs.py` and blocks the commit if maintained docs are missing references to new routes, models, services, tests, or env vars.
 
 ```bash
 python -m pip install -r backend/requirements.txt
-git config core.hooksPath .githooks
+python scripts/install_hooks.py
 ```
 
 To apply and verify Ruff fixes manually, run:

@@ -4,6 +4,19 @@
 
 New to this project? Read `PROJECT_GUIDE.md` and check `git status` plus `git log -5 --oneline` before changing anything; this file lists conventions and traps that are easy to miss.
 
+## Documentation sync (definition of done)
+
+Keep docs current in the same change; do not leave stale handoff notes for the next model. Before finishing a task:
+
+- New/changed endpoint or main flow → update the `PROJECT_GUIDE.md` endpoint table and relevant flow section.
+- New/changed model, repository, schema, service, or test → update the `PROJECT_GUIDE.md` folder structure and test inventory.
+- New/changed migration → update the migration notes in `PROJECT_GUIDE.md` and `AGENTS.md`.
+- New/changed setting/env var → update `PROJECT_GUIDE.md` Configuration, `.env.example`, and `AGENTS.md` if operational behavior changes.
+- New convention, trap, or command → update `AGENTS.md` only.
+- Setup/entrypoint change → update `README.md` (and `PROJECT_GUIDE.md` if flows changed).
+- Always run `python scripts/check_docs.py`; it is also enforced by CI and the pre-commit hook. The checker catches missing route/model/schema/service/repository/test/env-var references, not semantic staleness — review prose too.
+- In OpenCode, `/sync-docs` runs this review/update pass. In Claude Code, `CLAUDE.md` imports this file.
+
 ## Toolchain
 
 - Python 3.15+ and Node.js 26+ are required (Docker uses Python 3.15.2 and Node 26 Alpine). `backend/app/dependencies.py` uses Python 3.14+ unparenthesized `except A, B:` syntax; do not rewrite it for older interpreters.
@@ -54,5 +67,5 @@ New to this project? Read `PROJECT_GUIDE.md` and check `git status` plus `git lo
 - `docker compose up --build`. Backend startup: `alembic upgrade head` → Uvicorn with reload. Startup tests are opt-in (`TEST_MODE`, `none` in Compose by default); when enabled, failures block startup. Run tests in CI or with `docker compose exec backend python -m pytest`.
 - Restart for startup changes with `docker compose restart backend`. Recreate the backend after `.env` changes (for example `docker compose up -d --force-recreate backend`); add `--build` for Dockerfile or entrypoint changes.
 - `docker compose down -v` deletes all PostgreSQL data and registered accounts.
-- CI (`.github/workflows/ci.yml`) runs on main pushes and PRs to main: backend migration check + Ruff + pytest; frontend `npm ci`, lint, and build. Feature-branch pushes alone do not trigger it.
-- Optional Ruff pre-commit hook: `git config core.hooksPath .githooks` once per clone (requires local `python -m ruff`). It auto-fixes and blocks the commit until fixes are staged.
+- CI (`.github/workflows/ci.yml`) runs on main pushes and PRs to main: backend migration check + Ruff + `scripts/check_docs.py` + pytest; frontend `npm ci`, lint, and build. Feature-branch pushes alone do not trigger it.
+- Pre-commit hook: enable once per clone with `python scripts/install_hooks.py` (idempotent; sets `core.hooksPath=.githooks` and the hook executable bit on POSIX). It runs Ruff (requires local `python -m ruff` from `backend/requirements.txt`) and `scripts/check_docs.py`; Ruff fixes pause the commit until staged, and missing docs references block it.

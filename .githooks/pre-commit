@@ -65,3 +65,11 @@ if [ "$format_status" -ne 0 ] || [ "$lint_fix_status" -ne 0 ] || [ "$format_chec
 fi
 
 printf '%s\n' "Ruff checks passed."
+
+printf '%s\n' "Checking documentation freshness..."
+if ! python "$repo_root/scripts/check_docs.py"; then
+    printf '%s\n' "Commit blocked: update the project docs (see AGENTS.md documentation sync checklist)."
+    exit 1
+fi
+
+printf '%s\n' "Documentation freshness check passed."
