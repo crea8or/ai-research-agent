@@ -45,7 +45,7 @@ using open-source technologies.
 
 ## Tests and evaluation
 
-Backend tests use SQLite and do not require PostgreSQL or Ollama; they run in CI or on demand, and `TEST_MODE` can make them a startup gate. The evaluation harness uses live Ollama, scores the dataset, and writes `backend/evaluation-report.json`. Commands and details for both are in [PROJECT_GUIDE.md](PROJECT_GUIDE.md).
+Backend tests use SQLite and do not require PostgreSQL or Ollama for the default suite; PostgreSQL/pgvector integration tests run when `TEST_DATABASE_URL` points at a dedicated `_test` database (as in CI) and are skipped otherwise. Tests run in CI or on demand, and `TEST_MODE` can make them a startup gate. The evaluation harness uses live Ollama, scores the dataset, and writes `backend/evaluation-report.json`. Commands and details for both are in [PROJECT_GUIDE.md](PROJECT_GUIDE.md).
 
 ## Project Status
 
@@ -54,5 +54,6 @@ Backend tests use SQLite and do not require PostgreSQL or Ollama; they run in CI
 - Per-user long-term memories injected into chat prompts.
 - Automatic conversation summarization that preserves earlier facts.
 - Streaming AI chat responses via Server-Sent Events, with a Stop button in the UI.
-- Local text embeddings via Ollama `nomic-embed-text` (service only; not yet used for memory retrieval).
+- Local text embeddings via Ollama `nomic-embed-text` used by document ingestion (not yet used for chat/memory retrieval).
+- PDF/TXT document upload with text extraction, chunking, embedding generation, and pgvector storage, plus per-user document listing.
 - Lightweight evaluation harness combining expected-fact coverage with an LLM-as-judge rubric.
