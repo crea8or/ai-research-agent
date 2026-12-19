@@ -17,3 +17,6 @@ httpx
 ruff
 
 pgvector
+
+pypdf
+python-multipart

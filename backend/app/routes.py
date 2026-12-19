@@ -1,6 +1,6 @@
 from dataclasses import asdict
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, File, HTTPException, UploadFile, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel import select
 
@@ -8,6 +8,7 @@ from app.dependencies import CurrentUser, SessionDep
 from app.models.conversation import Conversation
 from app.models.memory import Memory
 from app.models.message import Message
+from app.repositories import document_repository
 from app.schemas.auth import TokenResponse, UserLogin, UserRegister, UserResponse
 from app.schemas.chat import (
     ChatRequest,
@@ -15,9 +16,14 @@ from app.schemas.chat import (
     ConversationResponse,
     MessageResponse,
 )
+from app.schemas.document import DocumentResponse
 from app.schemas.memory import MemoryCreate, MemoryResponse
 from app.services.auth_service import authenticate_user, register_user
 from app.services.chat_service import chat
+from app.services.document_ingestion_service import (
+    MAX_FILE_SIZE,
+    ingest_document,
+)
 from app.services.health_service import (
     check_database_connection,
     check_llm_health,
@@ -301,3 +307,62 @@ def delete_memory(
 
     session.delete(memory)
     session.commit()
+
+
+@router.post(
+    "/documents/upload",
+    response_model=DocumentResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_document(
+    file: UploadFile = File(...),
+    session: SessionDep = None,
+    user: CurrentUser = None,
+):
+    try:
+        filename = file.filename or ""
+
+        if not filename.lower().endswith((".pdf", ".txt")):
+            raise HTTPException(
+                status_code=415,
+                detail="Only PDF and TXT files are supported",
+            )
+
+        content = await file.read(MAX_FILE_SIZE + 1)
+
+        if len(content) > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=413,
+                detail="File exceeds 10 MB limit",
+            )
+
+        return await ingest_document(
+            session=session,
+            user_id=user.id,
+            filename=filename,
+            content_type=file.content_type or "application/octet-stream",
+            file_content=content,
+        )
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+
+    finally:
+        await file.close()
+
+
+@router.get(
+    "/documents",
+    response_model=list[DocumentResponse],
+)
+def get_documents(
+    session: SessionDep,
+    user: CurrentUser,
+):
+    return document_repository.list_documents(
+        session,
+        user.id,
+    )

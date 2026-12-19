@@ -21,10 +21,17 @@ def create_chunks(
     document_id: str,
     chunks: list[str],
     embeddings: list[list[float]],
+    metadata: list[dict] | None = None,
 ) -> list[DocumentChunk]:
 
     if len(chunks) != len(embeddings):
         raise ValueError("Chunk and embedding count mismatch")
+
+    if metadata is None:
+        metadata = [{} for _ in chunks]
+
+    if len(chunks) != len(metadata):
+        raise ValueError("Chunk and metadata count mismatch")
 
     if not chunks:
         return []
@@ -39,10 +46,12 @@ def create_chunks(
             document_id=document_id,
             content=content,
             embedding=embedding,
+            metadata_=chunk_metadata,
         )
-        for content, embedding in zip(
+        for content, embedding, chunk_metadata in zip(
             chunks,
             embeddings,
+            metadata,
             strict=True,
         )
     ]
