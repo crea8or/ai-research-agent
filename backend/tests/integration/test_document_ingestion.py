@@ -93,6 +93,78 @@ def test_ingest_document_persists_chunks_and_completed_status(pg_session, monkey
 
 
 @pytest.mark.integration
+def test_ingest_pdf_document_persists_chunks_and_completed_status(
+    pg_session,
+    monkeypatch,
+    sample_pdf_bytes,
+):
+    embedding_calls = []
+    stub_embeddings(monkeypatch, embedding_calls)
+    user = make_user(pg_session, "ingest-pdf-success@example.com")
+
+    document = asyncio.run(
+        ingest_document(
+            session=pg_session,
+            user_id=user.id,
+            filename="sample.pdf",
+            content_type="application/pdf",
+            file_content=sample_pdf_bytes,
+        )
+    )
+
+    assert document.status == "completed"
+    assert document.chunk_count == 1
+    assert document.user_id == user.id
+    stored_document = pg_session.get(Document, document.id)
+    assert stored_document is not None
+    assert stored_document.status == "completed"
+    assert stored_document.chunk_count == 1
+
+    chunks = get_chunks(pg_session, document.id)
+    assert len(chunks) == 1
+    assert chunks[0].user_id == user.id
+    assert chunks[0].content == "Python is a programming language."
+    assert len(chunks[0].embedding) == EMBEDDING_DIMENSIONS
+    assert chunks[0].metadata_ == {
+        "page": 1,
+        "chunk_index": 0,
+        "filename": "sample.pdf",
+    }
+    assert len(embedding_calls) == 1
+    assert embedding_calls[0][1] == "document"
+
+
+@pytest.mark.integration
+def test_ingest_document_marks_failed_when_no_extractable_text(
+    pg_session,
+    monkeypatch,
+):
+    embedding_calls = []
+    stub_embeddings(monkeypatch, embedding_calls)
+    user = make_user(pg_session, "ingest-no-text@example.com")
+
+    with pytest.raises(ValueError, match="No extractable text found in document"):
+        asyncio.run(
+            ingest_document(
+                session=pg_session,
+                user_id=user.id,
+                filename="blank.txt",
+                content_type="text/plain",
+                file_content=b"   \n\n\t  ",
+            )
+        )
+
+    assert embedding_calls == []
+    documents = list(
+        pg_session.exec(select(Document).where(Document.user_id == user.id)).all()
+    )
+    assert len(documents) == 1
+    assert documents[0].status == "failed"
+    assert documents[0].chunk_count == 0
+    assert get_chunks(pg_session, documents[0].id) == []
+
+
+@pytest.mark.integration
 def test_ingest_document_marks_document_failed_on_extraction_error(
     pg_session,
     monkeypatch,
