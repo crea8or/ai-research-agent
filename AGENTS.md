@@ -2,6 +2,21 @@
 
 `PROJECT_GUIDE.md` is the maintained architecture/flow reference; update it in the same change when folders, endpoints, models, env vars, or main flows change. Update `README.md` only for setup/entrypoint changes. Keep this file limited to non-obvious, verified guidance.
 
+New to this project? Read `PROJECT_GUIDE.md` and check `git status` plus `git log -5 --oneline` before changing anything; this file lists conventions and traps that are easy to miss.
+
+## Documentation sync (definition of done)
+
+Keep docs current in the same change; do not leave stale handoff notes for the next model. Before finishing a task:
+
+- New/changed endpoint or main flow → update the `PROJECT_GUIDE.md` endpoint table and relevant flow section.
+- New/changed model, repository, schema, service, or test → update the `PROJECT_GUIDE.md` folder structure and test inventory.
+- New/changed migration → update the migration notes in `PROJECT_GUIDE.md` and `AGENTS.md`.
+- New/changed setting/env var → update `PROJECT_GUIDE.md` Configuration, `.env.example`, and `AGENTS.md` if operational behavior changes.
+- New convention, trap, or command → update `AGENTS.md` only.
+- Setup/entrypoint change → update `README.md` (and `PROJECT_GUIDE.md` if flows changed).
+- Always run `python scripts/check_docs.py`; it is also enforced by CI and the pre-commit hook. The checker catches missing route/model/schema/service/repository/test/env-var references, not semantic staleness — review prose too.
+- In OpenCode, `/sync-docs` runs this review/update pass. In Claude Code, `CLAUDE.md` imports this file.
+
 ## Toolchain
 
 - Python 3.15+ and Node.js 26+ are required (Docker uses Python 3.15.2 and Node 26 Alpine). `backend/app/dependencies.py` uses Python 3.14+ unparenthesized `except A, B:` syntax; do not rewrite it for older interpreters.
@@ -18,7 +33,8 @@
 - `python -m ruff check app tests --fix`
 - `python -m ruff format app tests`
 - `python -m ruff check app tests && python -m ruff format --check app tests`
-- Tests use SQLite and override `get_session`; no PostgreSQL, Alembic, or Ollama is needed. Chat tests patch `chat_service.generate_response` (imported by name, returning `LLMResult`) and `chat_service.summarize_conversation`; stubs must accept `history`, `summary`, and `memories` keyword arguments. Tests that need a real `users.id` (memory records, conversations) use the `user` fixture from `conftest.py`.
+- Tests use SQLite and override `get_session`; no PostgreSQL, Alembic, or Ollama is needed for the default suite. Chat tests patch `chat_service.generate_response` (imported by name, returning `LLMResult`) and `chat_service.summarize_conversation`; stubs must accept `history`, `summary`, and `memories` keyword arguments. Tests that need a real `users.id` (memory records, conversations) use the `user` fixture from `conftest.py`.
+- PostgreSQL/pgvector integration tests (`test_vector_repository.py`, `test_document_ingestion.py`) use the `pg_session` fixture and are skipped locally unless `TEST_DATABASE_URL` points at a dedicated database ending in `_test`. They run in CI. Because `pytest-asyncio` is not installed, call async functions such as `ingest_document()` through `asyncio.run()` inside sync tests; patch `app.services.document_ingestion_service.generate_embeddings` (imported by name) with an async stub.
 - New pytest markers must be registered in `pytest.ini`; `--strict-markers` is enabled.
 
 ## Backend conventions
@@ -28,11 +44,12 @@
 - Import new SQLModel models in `app/models/__init__.py` so Alembic autogenerate and test metadata include them (adding a name only to `__all__` is not enough; this is why `Memory` was once invisible to autogenerate). Tests build schema from metadata, not migrations.
 - Chat context is built in `chat_service.py`: when unsummarized messages exceed `MAX_UNSUMMARIZED_MESSAGES` (10), all but the newest `RECENT_MESSAGES_KEPT` (4) are summarized into `Conversation.summary` and `summarized_message_count` advances. Summaries are merged, not replaced. `prompt_service.build_messages(history, summary, memories)` then adds the base system prompt, an optional second system message with summary and up to 10 recent memories, and the history.
 - `POST /ai/chat/stream` (in `streaming_chat_service.py`) streams SSE events (`token`, `usage`, `done`, `error`) via `utils/sse.py`; auth/request errors return normal HTTP status codes, but ownership and generation failures become SSE `error` events. It saves the assistant message only after a `usage` event, rolls back on failure, and **does not run automatic conversation summarization** — keep that in mind when changing chat behavior. Streaming tests patch `app.services.streaming_chat_service.stream_response` with async generators yielding `token`/`usage` dicts.
-- `embedding_service.generate_embeddings()` is standalone (no route, DB table, or chat/memory caller yet); it calls Ollama `/api/embed` with `OLLAMA_EMBEDDING_MODEL`/`EMBEDDING_DIMENSIONS` (`nomic-embed-text`/`768`) and needs `ollama pull nomic-embed-text`. Because `pytest-asyncio` is not installed, async tests run coroutines with `asyncio.run()` in sync test functions.
+- `embedding_service.generate_embeddings()` calls Ollama `/api/embed` with `OLLAMA_EMBEDDING_MODEL`/`EMBEDDING_DIMENSIONS` (`nomic-embed-text`/`768`) and needs `ollama pull nomic-embed-text`. Document ingestion uses it to embed chunks stored in `document_chunks`; chat/memory retrieval still does not call it.
+- Document endpoints in `routes.py` use required `SessionDep`/`CurrentUser` parameters with no `= None` defaults (`file: UploadFile = File(...)` goes last). `POST /documents/upload` reads at most `MAX_FILE_SIZE + 1` bytes, rejects non-PDF/TXT (`415`), oversized (`413`), and validation/extraction failures (`422`); `GET /documents` lists only the caller's documents. Extraction validates PDF `%PDF-` headers and UTF-8/no-NUL TXT content, not just extensions; proxy-level size limits and malware scanning remain production deployment concerns (`PROJECT_GUIDE.md`).
 
 ## Database changes
 
-- Model changes require a reviewed Alembic migration; CI runs `alembic check` and fails on metadata drift. Revision `46959bd31dbc` added `memories`, `conversations.summary`, and `conversations.summarized_message_count`; existing conversations default the counter to `0`.
+- Model changes require a reviewed Alembic migration; CI runs `alembic check` and fails on metadata drift. Revisions: `46959bd31dbc` added `memories`, `conversations.summary`, and `conversations.summarized_message_count`; `c65c0c6ed487` added `document_chunks` with pgvector; `f5e7f7d8473c` added `documents` and linked `document_chunks.document_id` to it (resized to 36 chars).
 - From the repo root in PowerShell: `.\backend\migrate.ps1 -Message "describe schema change"` (generates in Docker and applies only after you type `APPLY`).
 - Manual alternative with the backend container running: `docker compose exec backend python -m alembic revision --autogenerate -m "..."`, review the new file in `backend/migrations/versions/`, then `docker compose exec backend python -m alembic upgrade head`.
 - CI applies migrations to SQLite (`sqlite:///./test.db`) while runtime uses PostgreSQL; migrations must work on both.
@@ -50,5 +67,5 @@
 - `docker compose up --build`. Backend startup: `alembic upgrade head` → Uvicorn with reload. Startup tests are opt-in (`TEST_MODE`, `none` in Compose by default); when enabled, failures block startup. Run tests in CI or with `docker compose exec backend python -m pytest`.
 - Restart for startup changes with `docker compose restart backend`. Recreate the backend after `.env` changes (for example `docker compose up -d --force-recreate backend`); add `--build` for Dockerfile or entrypoint changes.
 - `docker compose down -v` deletes all PostgreSQL data and registered accounts.
-- CI (`.github/workflows/ci.yml`) runs on main pushes and PRs to main: backend migration check + Ruff + pytest; frontend `npm ci`, lint, and build. Feature-branch pushes alone do not trigger it.
-- Optional Ruff pre-commit hook: `git config core.hooksPath .githooks` once per clone (requires local `python -m ruff`). It auto-fixes and blocks the commit until fixes are staged.
+- CI (`.github/workflows/ci.yml`) runs on main pushes and PRs to main: backend migration check + Ruff + `scripts/check_docs.py` + pytest; frontend `npm ci`, lint, and build. Feature-branch pushes alone do not trigger it.
+- Pre-commit hook: enable once per clone with `python scripts/install_hooks.py` (idempotent; sets `core.hooksPath=.githooks` and the hook executable bit on POSIX). It runs Ruff (requires local `python -m ruff` from `backend/requirements.txt`) and `scripts/check_docs.py`; Ruff fixes pause the commit until staged, and missing docs references block it.

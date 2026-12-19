@@ -1,6 +1,7 @@
 import pytest
 from sqlmodel import select
 
+from app.models.document import Document
 from app.models.document_chunk import DocumentChunk
 from app.models.user import User
 from app.repositories.vector_repository import (
@@ -23,6 +24,21 @@ def make_user(session, email: str) -> User:
     session.refresh(user)
 
     return user
+
+
+def make_document(session, user_id: int, document_id: str) -> Document:
+    document = Document(
+        id=document_id,
+        user_id=user_id,
+        filename=f"{document_id}.txt",
+        content_type="text/plain",
+        file_size=10,
+        status="completed",
+    )
+    session.add(document)
+    session.commit()
+
+    return document
 
 
 def get_chunks(session, user_id: int) -> list[DocumentChunk]:
@@ -99,6 +115,7 @@ def test_create_chunks_rejects_invalid_embedding_dimensions(
 @pytest.mark.parametrize("bad_dimensions", [767, 769])
 def test_search_rejects_invalid_query_dimensions(pg_session, bad_dimensions):
     user = make_user(pg_session, f"invalid-query-dims-{bad_dimensions}@example.com")
+    make_document(pg_session, user.id, "doc-001")
     create_chunks(
         session=pg_session,
         user_id=user.id,
@@ -121,6 +138,8 @@ def test_search_rejects_invalid_query_dimensions(pg_session, bad_dimensions):
 def test_search_is_isolated_by_user(pg_session):
     owner = make_user(pg_session, "vector-owner@example.com")
     other_user = make_user(pg_session, "vector-other@example.com")
+    make_document(pg_session, owner.id, "doc-owner")
+    make_document(pg_session, other_user.id, "doc-other")
 
     create_chunks(
         session=pg_session,
@@ -153,6 +172,7 @@ def test_search_is_isolated_by_user(pg_session):
 def test_search_returns_no_results_for_user_without_documents(pg_session):
     user_with_documents = make_user(pg_session, "has-documents@example.com")
     user_without_documents = make_user(pg_session, "no-documents@example.com")
+    make_document(pg_session, user_with_documents.id, "doc-001")
 
     create_chunks(
         session=pg_session,
@@ -176,6 +196,7 @@ def test_search_returns_no_results_for_user_without_documents(pg_session):
 @pytest.mark.integration
 def test_search_orders_by_similarity_and_applies_limit(pg_session):
     user = make_user(pg_session, "similarity-order@example.com")
+    make_document(pg_session, user.id, "doc-order")
 
     create_chunks(
         session=pg_session,

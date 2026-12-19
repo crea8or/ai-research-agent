@@ -67,6 +67,9 @@ jobs:
       - name: Check Python formatting
         run: ruff format --check app tests
 
+      - name: Check documentation freshness
+        run: python ../scripts/check_docs.py
+
       - name: Run backend tests
         run: pytest
 

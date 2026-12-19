@@ -27,8 +27,9 @@ class DocumentChunk(SQLModel, table=True):
     )
 
     document_id: str = Field(
+        foreign_key="documents.id",
         index=True,
-        max_length=100,
+        max_length=36,
     )
 
     content: str = Field(
