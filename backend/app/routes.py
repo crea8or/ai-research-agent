@@ -315,9 +315,9 @@ def delete_memory(
     status_code=status.HTTP_201_CREATED,
 )
 async def upload_document(
+    session: SessionDep,
+    user: CurrentUser,
     file: UploadFile = File(...),
-    session: SessionDep = None,
-    user: CurrentUser = None,
 ):
     try:
         filename = file.filename or ""
