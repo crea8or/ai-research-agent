@@ -164,7 +164,7 @@ def test_search_is_isolated_by_user(pg_session):
         limit=5,
     )
 
-    assert [result.content for result in results] == ["The owner's document."]
+    assert [result["chunk"].content for result in results] == ["The owner's document."]
     assert all(result.user_id == owner.id for result in results)
 
 
@@ -224,7 +224,7 @@ def test_search_orders_by_similarity_and_applies_limit(pg_session):
         limit=5,
     )
 
-    assert [result.content for result in ordered_results] == [
+    assert [result["chunk"].content for result in ordered_results] == [
         "exact match",
         "diagonal",
         "orthogonal",
@@ -238,7 +238,7 @@ def test_search_orders_by_similarity_and_applies_limit(pg_session):
         limit=2,
     )
 
-    assert [result.content for result in limited_results] == [
+    assert [result["chunk"].content for result in limited_results] == [
         "exact match",
         "diagonal",
     ]

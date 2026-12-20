@@ -89,7 +89,6 @@ def search_similar_chunks(
     statement = (
         select(DocumentChunk, similarity.label("similarity"))
         .where(DocumentChunk.user_id == user_id)
-        .where(similarity >= min_similarity)
         .order_by(distance)
         .limit(limit)
     )
@@ -99,10 +98,14 @@ def search_similar_chunks(
 
     results = session.exec(statement).all()
 
-    return [
+    # Apply min_similarity filter in Python for reliable filtering
+    filtered_results = [
         {
             "chunk": chunk,
             "similarity": float(score),
         }
         for chunk, score in results
+        if score is not None and score >= min_similarity
     ]
+
+    return filtered_results
