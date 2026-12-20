@@ -242,3 +242,160 @@ def test_search_orders_by_similarity_and_applies_limit(pg_session):
         "exact match",
         "diagonal",
     ]
+
+
+@pytest.mark.integration
+def test_search_applies_minimum_similarity_filter(pg_session):
+    """Verify that min_similarity filters out chunks below the threshold."""
+    user = make_user(pg_session, "similarity-filter@example.com")
+    make_document(pg_session, user.id, "doc-filter")
+
+    create_chunks(
+        session=pg_session,
+        user_id=user.id,
+        document_id="doc-filter",
+        chunks=[
+            "high similarity chunk",
+            "medium similarity chunk",
+            "low similarity chunk",
+        ],
+        embeddings=[
+            make_embedding(1.0),  # very similar
+            make_embedding(0.5),  # medium similarity
+            make_embedding(0.0),  # low similarity
+        ],
+    )
+    pg_session.commit()
+
+    # With min_similarity=0.7, only the highest similarity chunk should remain
+    results = search_similar_chunks(
+        session=pg_session,
+        user_id=user.id,
+        query_embedding=make_embedding(1.0),
+        limit=5,
+        min_similarity=0.7,
+    )
+
+    assert len(results) == 1
+    assert results[0]["chunk"].content == "high similarity chunk"
+
+
+@pytest.mark.integration
+def test_search_filters_by_document_id(pg_session):
+    """Verify that document_id filter restricts results to a specific document."""
+    owner = make_user(pg_session, "doc-filter-owner@example.com")
+    other_user = make_user(pg_session, "doc-filter-other@example.com")
+    make_document(pg_session, owner.id, "doc-owner")
+    make_document(pg_session, other_user.id, "doc-other")
+
+    create_chunks(
+        session=pg_session,
+        user_id=owner.id,
+        document_id="doc-owner",
+        chunks=["Owner's chunk"],
+        embeddings=[make_embedding(1.0)],
+    )
+    create_chunks(
+        session=pg_session,
+        user_id=other_user.id,
+        document_id="doc-other",
+        chunks=["Other user's chunk"],
+        embeddings=[make_embedding(1.0)],
+    )
+    pg_session.commit()
+
+    # Search with document_id filter should only return owner's chunks
+    results = search_similar_chunks(
+        session=pg_session,
+        user_id=owner.id,
+        query_embedding=make_embedding(1.0),
+        limit=5,
+        document_id="doc-owner",
+    )
+
+    assert len(results) == 1
+    assert results[0]["chunk"].content == "Owner's chunk"
+
+    # Without document_id filter, should still be isolated by user
+    results_all = search_similar_chunks(
+        session=pg_session,
+        user_id=owner.id,
+        query_embedding=make_embedding(1.0),
+        limit=5,
+    )
+    assert len(results_all) == 1
+    assert results_all[0]["chunk"].content == "Owner's chunk"
+
+
+@pytest.mark.integration
+def test_search_user_isolation_with_different_users_and_chunks(pg_session):
+    """Critical multi-tenant security: users cannot retrieve another user's chunks.
+
+    Tests that each user can only access their own document chunks even when
+    multiple users have documents with similar content.
+    """
+    user_a = make_user(pg_session, "multi-tenant-a@example.com")
+    user_b = make_user(pg_session, "multi-tenant-b@example.com")
+    make_document(pg_session, user_a.id, "doc-a")
+    make_document(pg_session, user_b.id, "doc-b")
+
+    # User A's chunks
+    create_chunks(
+        session=pg_session,
+        user_id=user_a.id,
+        document_id="doc-a",
+        chunks=["User A secret document"],
+        embeddings=[make_embedding(1.0)],
+    )
+
+    # User B's chunks - different content
+    create_chunks(
+        session=pg_session,
+        user_id=user_b.id,
+        document_id="doc-b",
+        chunks=["User B secret document"],
+        embeddings=[make_embedding(1.0)],
+    )
+    pg_session.commit()
+
+    # User A searching should only find their own chunks
+    results_a = search_similar_chunks(
+        session=pg_session,
+        user_id=user_a.id,
+        query_embedding=make_embedding(1.0),
+        limit=5,
+    )
+    assert len(results_a) == 1
+    assert results_a[0]["chunk"].content == "User A secret document"
+    assert results_a[0]["chunk"].user_id == user_a.id
+
+    # User B searching should only find their own chunks
+    results_b = search_similar_chunks(
+        session=pg_session,
+        user_id=user_b.id,
+        query_embedding=make_embedding(1.0),
+        limit=5,
+    )
+    assert len(results_b) == 1
+    assert results_b[0]["chunk"].content == "User B secret document"
+    assert results_b[0]["chunk"].user_id == user_b.id
+
+    # User A should NOT see User B's chunks even with a matching query
+    results_a_cross = search_similar_chunks(
+        session=pg_session,
+        user_id=user_a.id,
+        query_embedding=make_embedding(1.0),
+        limit=5,
+    )
+    assert len(results_a_cross) == 1  # Only User A's chunk
+    assert results_a_cross[0]["chunk"].user_id == user_a.id
+
+    # User B should NOT see User A's chunks even with a matching query
+    results_b_cross = search_similar_chunks(
+        session=pg_session,
+        user_id=user_b.id,
+        query_embedding=make_embedding(1.0),
+        limit=5,
+    )
+    assert len(results_b_cross) == 1  # Only User B's chunk
+    assert results_b_cross[0]["chunk"].user_id == user_b.id

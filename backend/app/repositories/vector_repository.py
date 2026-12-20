@@ -67,6 +67,8 @@ def search_similar_chunks(
     user_id: int,
     query_embedding: list[float],
     limit: int = 5,
+    document_id: str | None = None,
+    min_similarity: float = 0.0,
 ) -> list[DocumentChunk]:
 
     _validate_embedding_dimensions(
@@ -74,13 +76,33 @@ def search_similar_chunks(
         get_settings().embedding_dimensions,
     )
 
+    if limit < 1 or limit > 50:
+        raise ValueError("Limit must be between 1 and 50")
+
+    if not 0.0 <= min_similarity <= 1.0:
+        raise ValueError("Invalid similarity threshold")
+
     distance = DocumentChunk.embedding.cosine_distance(query_embedding)
 
+    similarity = 1 - distance
+
     statement = (
-        select(DocumentChunk)
+        select(DocumentChunk, similarity.label("similarity"))
         .where(DocumentChunk.user_id == user_id)
+        .where(similarity >= min_similarity)
         .order_by(distance)
         .limit(limit)
     )
 
-    return list(session.exec(statement).all())
+    if document_id is not None:
+        statement = statement.where(DocumentChunk.document_id == document_id)
+
+    results = session.exec(statement).all()
+
+    return [
+        {
+            "chunk": chunk,
+            "similarity": float(score),
+        }
+        for chunk, score in results
+    ]

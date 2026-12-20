@@ -18,6 +18,10 @@ from app.schemas.chat import (
 )
 from app.schemas.document import DocumentResponse
 from app.schemas.memory import MemoryCreate, MemoryResponse
+from app.schemas.retrieval import (
+    RetrievalRequest,
+    RetrievalResponse,
+)
 from app.services.auth_service import authenticate_user, register_user
 from app.services.chat_service import chat
 from app.services.document_ingestion_service import (
@@ -32,6 +36,7 @@ from app.services.health_service import (
 )
 from app.services.memory_service import get_memories, save_memory
 from app.services.metrics_service import get_metrics_snapshot
+from app.services.retrieval_service import retrieve_context
 from app.services.streaming_chat_service import stream_chat
 from app.utils.sse import format_sse
 
@@ -366,3 +371,34 @@ def get_documents(
         session,
         user.id,
     )
+
+
+@router.post(
+    "/documents/search",
+    response_model=RetrievalResponse,
+)
+async def search_documents(
+    data: RetrievalRequest,
+    session: SessionDep,
+    user: CurrentUser,
+):
+    try:
+        results = await retrieve_context(
+            session=session,
+            user_id=user.id,
+            query=data.query,
+            top_k=data.top_k,
+            document_id=data.document_id,
+            min_similarity=data.min_similarity,
+        )
+
+        return RetrievalResponse(
+            query=data.query,
+            results=results,
+        )
+
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
