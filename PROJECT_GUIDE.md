@@ -70,10 +70,12 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/schemas/document.py` — `DocumentResponse` schema returned by document endpoints.
 - `backend/app/services/chunking_service.py` — cleans extracted text and splits it into overlapping chunks (default 1000 characters with 200-character overlap).
 - `backend/app/services/document_extraction_service.py` — extracts page text from uploaded PDF (`pypdf`) and UTF-8 TXT files; validates content before parsing (PDF must start with `%PDF-`, TXT must be valid UTF-8 without NUL bytes) and raises `ValueError` for unsupported or unreadable files.
+- `backend/app/services/retrieval_service.py` — performs document search/retrieval using vector similarity.
 - `backend/app/services/document_ingestion_service.py` — validates extension/size/emptiness, creates a `processing` document, extracts and chunks text, generates embeddings through `embedding_service.generate_embeddings()`, stores chunks via `vector_repository`, and marks the document `completed` or `failed`. `MAX_FILE_SIZE` is 10 MB.
 - `backend/app/schemas/auth.py` — Pydantic request and response schemas for registration and login.
 - `backend/app/schemas/chat.py` — chat request and response schemas, including conversation, message, and token-usage fields (`prompt_tokens`, `completion_tokens`, `total_tokens`).
 - `backend/app/schemas/memory.py` — memory creation (1–2000 characters) and response schemas.
+- `backend/app/schemas/retrieval.py` — `RetrievalRequest` and `RetrievalResponse` schemas for document search.
 - `backend/app/schemas/llm.py` — `LLMUsage` and `LLMResult` schemas for Ollama token counts and response content.
 - `backend/app/security/auth.py` — password hashing/verification and JWT creation/decoding.
 - `backend/app/services/auth_service.py` — user registration and credential authentication logic.
@@ -108,7 +110,7 @@ Today's implementation is the first working version, not the final production ar
 - `backend/tests/conftest.py` — shared pytest fixtures: an SQLite test database with every model registered, a `client` with dependency overrides, a `db_session`, a persisted `user` for tests that need a real `users.id`, and a PostgreSQL/pgvector `pg_session` enabled by `TEST_DATABASE_URL` (it enables the `vector` extension, drops and recreates tables before each test so every test starts clean, and requires a dedicated database whose name ends in `_test`; the last test's committed rows remain inspectable after the run, and vector tests skip locally when the variable is unset).
 - `backend/tests/unit/` — unit tests for authentication services (`test_auth_service.py`), memory validation (`test_memory_service.py`), embedding generation (`test_embedding_service.py`), security helpers (`test_security.py`), context-window selection (`test_context_service.py`), health checks (`test_health_service.py`), in-memory metrics (`test_metrics_service.py`), document extraction/chunking (`test_document_extraction_service.py`, `test_chunking_service.py`), evaluation, and SSE frame formatting (`test_sse.py`).
 - `backend/tests/integration/` — API tests for authentication (`test_auth.py`), health, chat, memory, and document endpoints, plus PostgreSQL/pgvector vector-repository and document-ingestion tests.
-- `backend/tests/integration/test_vector_repository.py` — runs against `pg_session`; covers empty chunk lists, mismatched chunk/embedding counts, invalid document and query embedding dimensions, per-user search isolation, no results for users without documents, similarity ordering, and `limit` truncation.
+- `backend/tests/integration/test_vector_repository.py` — runs against `pg_session`; covers empty chunk lists, mismatched chunk/embedding counts, invalid document and query embedding dimensions, per-user search isolation, no results for users without documents, similarity ordering, `limit` truncation, minimum similarity filtering, document-specific filtering, and multi-tenant user isolation with two different users and their respective document chunks.
 - `backend/tests/integration/test_health.py` — covers application health, database/LLM health success and `503` failure responses, overview application info and table counts, and chat metrics for successful, failed, summarization-failure, and streaming requests. It resets in-memory metrics around each test.
 - `backend/tests/integration/test_chat.py` — covers authentication, conversation ownership, history forwarding, summarization thresholds, merged summaries across re-summarization, summary persistence across restarts, controlled model errors, message persistence across a simulated application restart, and streaming endpoints (SSE auth, ownership errors, error events, usage reporting, persistence, and rollback on mid-stream or missing-usage failures). Streaming tests patch `app.services.streaming_chat_service.stream_response` with an async generator yielding `token`/`usage` events.
 - `backend/tests/integration/test_memory.py` — verifies users cannot list or delete another user's memories.
@@ -119,6 +121,7 @@ Today's implementation is the first working version, not the final production ar
 - `backend/tests/unit/test_auth_service.py` — covers user registration, duplicate registration rejection, and credential authentication.
 - `backend/tests/unit/test_security.py` — covers password hashing/verification and JWT creation/validation.
 - `backend/tests/unit/test_chunking_service.py` — covers text cleaning, chunk splitting/overlap, empty input, and invalid overlap validation.
+- `backend/tests/unit/test_retrieval_service.py` — unit tests for the retrieval service.
 - `backend/pytest.ini` — pytest discovery options and `unit`/`integration` markers.
 - `backend/docker-entrypoint.sh` — applies migrations, optionally runs the configured test suite and coverage, then starts Uvicorn.
 - `backend/requirements.txt` also includes pytest, pytest-cov, and httpx for backend tests.
@@ -191,6 +194,7 @@ The frontend uses React Router for page routing and Tailwind CSS 4 through the V
 | `DELETE` | `/ai/memories/{memory_id}` | Deletes a memory the user owns (`204`), otherwise `404` |
 | `POST` | `/documents/upload` | Uploads a PDF/TXT document, extracts/chunks/embeds it, and returns the document (`201`) |
 | `GET`  | `/documents` | Lists the authenticated user's uploaded documents, newest first |
+| `POST` | `/documents/search` | Searches/document retrieval using a query vector |
 
 The basic health endpoint returns:
 
