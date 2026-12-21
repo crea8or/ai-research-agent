@@ -165,7 +165,7 @@ def test_search_is_isolated_by_user(pg_session):
     )
 
     assert [result["chunk"].content for result in results] == ["The owner's document."]
-    assert all(result.user_id == owner.id for result in results)
+    assert all(result["chunk"].user_id == owner.id for result in results)
 
 
 @pytest.mark.integration
@@ -260,9 +260,11 @@ def test_search_applies_minimum_similarity_filter(pg_session):
             "low similarity chunk",
         ],
         embeddings=[
-            make_embedding(1.0),  # very similar
-            make_embedding(0.5),  # medium similarity
-            make_embedding(0.0),  # low similarity
+            make_embedding(1.0),  # very similar → cos_sim=1.0 to query [1.0,0,...]
+            make_embedding(
+                1.0, 1.5
+            ),  # medium similarity → cos_sim≈0.555 to query [1.0,0,...]
+            make_embedding(0.0, 1.0),  # low similarity → cos_sim=0.0 (orthogonal)
         ],
     )
     pg_session.commit()
