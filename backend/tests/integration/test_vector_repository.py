@@ -222,6 +222,7 @@ def test_search_orders_by_similarity_and_applies_limit(pg_session):
         user_id=user.id,
         query_embedding=make_embedding(1.0),
         limit=5,
+        min_similarity=-1.0,
     )
 
     assert [result["chunk"].content for result in ordered_results] == [
@@ -236,6 +237,7 @@ def test_search_orders_by_similarity_and_applies_limit(pg_session):
         user_id=user.id,
         query_embedding=make_embedding(1.0),
         limit=2,
+        min_similarity=-1.0,
     )
 
     assert [result["chunk"].content for result in limited_results] == [
