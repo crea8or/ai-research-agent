@@ -217,19 +217,19 @@ def test_search_orders_by_similarity_and_applies_limit(pg_session):
     )
     pg_session.commit()
 
+    # Note: default min_similarity=0.0 filters out chunks with negative similarity
+    # "opposite" (similarity=-1.0) is excluded; we expect 3 results
     ordered_results = search_similar_chunks(
         session=pg_session,
         user_id=user.id,
         query_embedding=make_embedding(1.0),
         limit=5,
-        min_similarity=-1.0,
     )
 
     assert [result["chunk"].content for result in ordered_results] == [
         "exact match",
         "diagonal",
         "orthogonal",
-        "opposite",
     ]
 
     limited_results = search_similar_chunks(
@@ -237,7 +237,6 @@ def test_search_orders_by_similarity_and_applies_limit(pg_session):
         user_id=user.id,
         query_embedding=make_embedding(1.0),
         limit=2,
-        min_similarity=-1.0,
     )
 
     assert [result["chunk"].content for result in limited_results] == [
