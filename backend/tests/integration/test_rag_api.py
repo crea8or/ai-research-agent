@@ -36,6 +36,12 @@ def stub_embeddings(monkeypatch, calls=None):
         "generate_embeddings",
         fake_generate_embeddings,
     )
+    # Also stub the embedding service's generate_embeddings so the RAG pipeline
+    # (retrieve_context -> generate_query_embedding) doesn't try to call Ollama.
+    monkeypatch.setattr(
+        "app.services.embedding_service.generate_embeddings",
+        fake_generate_embeddings,
+    )
 
 
 @pytest.mark.integration
