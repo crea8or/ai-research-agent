@@ -76,6 +76,7 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/schemas/chat.py` — chat request and response schemas, including conversation, message, and token-usage fields (`prompt_tokens`, `completion_tokens`, `total_tokens`).
 - `backend/app/schemas/memory.py` — memory creation (1–2000 characters) and response schemas.
 - `backend/app/schemas/retrieval.py` — `RetrievalRequest` and `RetrievalResponse` schemas for document search.
+- `backend/app/schemas/rag.py` — `RAGRequest` and `RAGResponse` schemas for RAG requests and answers.
 - `backend/app/schemas/llm.py` — `LLMUsage` and `LLMResult` schemas for Ollama token counts and response content.
 - `backend/app/security/auth.py` — password hashing/verification and JWT creation/decoding.
 - `backend/app/services/auth_service.py` — user registration and credential authentication logic.
@@ -87,7 +88,9 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/services/health_service.py` — database health check with latency (never raises, returns connected/disconnected), Ollama `/api/tags` health check verifying the configured model is available, application info (version, environment, Python version, uptime), and on-demand `SELECT COUNT` table counts. No database tables or migrations are used for monitoring.
 - `backend/app/services/metrics_service.py` — thread-safe in-memory counters for chat requests, chat errors, average latency, prompt/completion/total tokens, and summarization failures; resets on process restart and exposes `reset_metrics()` for tests.
 - `backend/app/services/memory_service.py` — validates memory type (`preference`, `fact`, `project`, `general`) and non-blank content, then commits the memory; also lists a user's memories.
-- `backend/app/services/embedding_service.py` — local text embeddings through Ollama's `/api/embed` using `OLLAMA_EMBEDDING_MODEL` (default `nomic-embed-text`). `generate_embeddings(texts, task="document" | "query")` prefixes inputs with `search_document:` or `search_query:`, returns `[]` for empty input, rejects other tasks, and validates result count and each vector's length against `EMBEDDING_DIMENSIONS` (768). `generate_document_embedding()` and `generate_query_embedding()` return a single vector. Document ingestion uses it to embed chunks stored in `document_chunks`; chat/memory retrieval does not call it yet.
+- `backend/app/services/embedding_service.py` — local text embeddings through Ollama's `/api/embed` using `OLLAMA_EMBEDDING_MODEL` (default `nomic-embed-text`).
+- `backend/app/services/rag_prompt_service.py` — builds the RAG prompt with document context and source citations.
+- `backend/app/services/rag_service.py` — generates RAG responses by retrieving context, building augmented prompts, and generating answers via the LLM. `generate_embeddings(texts, task="document" | "query")` prefixes inputs with `search_document:` or `search_query:`, returns `[]` for empty input, rejects other tasks, and validates result count and each vector's length against `EMBEDDING_DIMENSIONS` (768). `generate_document_embedding()` and `generate_query_embedding()` return a single vector. Document ingestion uses it to embed chunks stored in `document_chunks`; chat/memory retrieval does not call it yet.
 - `backend/app/services/vector_service.py` — `search_documents(session, user_id, query, limit=5)` embeds a query with `generate_query_embedding()` and delegates per-user similarity search to `vector_repository.search_similar_chunks()`; no HTTP route calls it yet.
 - `backend/app/services/chat_service.py` — creates conversations, checks ownership, summarizes older messages when the unsummarized history grows past 10, loads stored history plus the conversation summary and recent memories, persists user/assistant messages, and returns conversation ID, response, and token usage.
 - `backend/app/services/context_service.py` — estimates token counts (`4` chars/token) and selects the most recent conversation messages that fit within the model's context budget.
@@ -117,7 +120,10 @@ Today's implementation is the first working version, not the final production ar
 - `backend/tests/integration/test_auth.py` — covers registration, duplicate registration, login, invalid login, and protected-route token handling.
 - `backend/tests/integration/test_documents.py` — covers document upload auth, extension/size/empty/content validation, successful TXT and PDF ingestion with mocked embeddings, no-extractable-text uploads returning `422` while persisting a `failed` document, uploader ownership (`Document.user_id`), and per-user document listing isolation.
 - `backend/tests/integration/test_document_ingestion.py` — runs `ingest_document()` against the `pg_session` PostgreSQL/pgvector test database; covers persisted document status/chunk metadata/embeddings for TXT and valid PDF success, no-extractable-text failure, and `failed` document status with no persisted chunks when extraction or embedding generation fails (skipped locally when `TEST_DATABASE_URL` is unset).
-- `backend/tests/unit/test_document_extraction_service.py` — covers valid TXT/PDF extraction, UTF-8 BOM handling, invalid UTF-8, NUL bytes, wrong PDF header, unsupported extension.
+
+- `backend/tests/integration/test_rag_api.py` — integration tests for the `/ai/rag` endpoint, including authentication and empty question validation.
+- `backend/tests/unit/test_rag_service.py` — unit tests for the RAG service, including context retrieval and response generation.
+- `backend/tests/unit/test_rag_prompt_service.py` — unit tests for the RAG prompt builder, including prompt construction and untrusted document boundary handling.- `backend/tests/unit/test_document_extraction_service.py` — covers valid TXT/PDF extraction, UTF-8 BOM handling, invalid UTF-8, NUL bytes, wrong PDF header, unsupported extension.
 - `backend/tests/unit/test_auth_service.py` — covers user registration, duplicate registration rejection, and credential authentication.
 - `backend/tests/unit/test_security.py` — covers password hashing/verification and JWT creation/validation.
 - `backend/tests/unit/test_chunking_service.py` — covers text cleaning, chunk splitting/overlap, empty input, and invalid overlap validation.
@@ -192,6 +198,7 @@ The frontend uses React Router for page routing and Tailwind CSS 4 through the V
 | `POST` | `/ai/memories`     | Saves a memory for the authenticated user (`201`)             |
 | `GET`  | `/ai/memories`     | Lists the authenticated user's memories, newest first         |
 | `DELETE` | `/ai/memories/{memory_id}` | Deletes a memory the user owns (`204`), otherwise `404` |
+| `POST` | `/ai/rag` | Authenticated RAG chat; retrieves relevant document chunks and generates an answer grounded in those documents |
 | `POST` | `/documents/upload` | Uploads a PDF/TXT document, extracts/chunks/embeds it, and returns the document (`201`) |
 | `GET`  | `/documents` | Lists the authenticated user's uploaded documents, newest first |
 | `POST` | `/documents/search` | Searches/document retrieval using a query vector |
