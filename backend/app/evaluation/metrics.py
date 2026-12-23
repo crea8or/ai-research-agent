@@ -1,9 +1,12 @@
 def calculate_fact_coverage(
-    response: str,
+    response: str | None,
     expected_facts: list[str],
 ) -> float:
 
     if not expected_facts:
+        return 0.0
+
+    if not response:
         return 0.0
 
     response_lower = response.lower()
