@@ -1,0 +1,17 @@
+[
+  {
+    "question": "What is RAG?",
+    "answer": "RAG combines retrieval with language model generation.",
+    "contexts": [
+      "RAG stands for Retrieval-Augmented Generation.",
+      "It combines information retrieval with language model generation."
+    ],
+    "ground_truth": "RAG stands for Retrieval-Augmented Generation and combines retrieval with language model generation."
+  },
+  {
+    "question": "What are embeddings?",
+    "answer": "Embeddings represent text as numerical vectors.",
+    "contexts": ["Embeddings represent text as numerical vectors."],
+    "ground_truth": "Embeddings are numerical representations of text."
+  }
+]
