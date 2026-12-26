@@ -20,3 +20,4 @@ pgvector
 
 pypdf
 python-multipart
+sentence-transformers

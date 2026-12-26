@@ -83,6 +83,7 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/repositories/` — database access operations used by backend services.
 - `backend/app/repositories/user_repository.py` — user lookup by email or ID and user creation; it flushes changes but leaves transaction control to the service.
 - `backend/app/repositories/memory_repository.py` — creates memories and lists a user's memories newest-first; it only adds/flushes, so the service owns the transaction.
+- `backend/app/repositories/keyword_repository.py` — performs full-text search using PostgreSQL `plainto_tsquery` and `ts_rank_cd`; filters by `user_id` and `document_id`; respects `limit` parameter.
 - `backend/app/repositories/document_repository.py` — creates/lists user documents, updates status/chunk count, and deletes a document with its chunks.
 - `backend/app/repositories/vector_repository.py` — validates chunk/embedding counts and dimensions, inserts `document_chunks`, and performs per-user cosine-distance similarity search.
 - `backend/app/services/health_service.py` — database health check with latency (never raises, returns connected/disconnected), Ollama `/api/tags` health check verifying the configured model is available, application info (version, environment, Python version, uptime), and on-demand `SELECT COUNT` table counts. No database tables or migrations are used for monitoring.
@@ -96,6 +97,10 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/services/chat_service.py` — creates conversations, checks ownership, summarizes older messages when the unsummarized history grows past 10, loads stored history plus the conversation summary and recent memories, persists user/assistant messages, and returns conversation ID, response, and token usage.
 - `backend/app/services/context_service.py` — estimates token counts (`4` chars/token) and selects the most recent conversation messages that fit within the model's context budget.
 - `backend/app/services/prompt_service.py` — builds the system prompt, appends supplied summary and memory context as a second system message, then appends the selected history.
+- `backend/app/services/ranking_service.py` — implements reciprocal rank fusion (RRF) for combining vector and keyword search results.
+- `backend/app/services/summary_service.py` — `summarize_conversation()` turns role/content messages into a factual summary through Ollama's `/api/chat` endpoint; `build_summary_prompt()` merges an existing summary into the prompt so earlier facts survive re-summarization.
+- `backend/app/services/reranking_service.py` — local CrossEncoder-based reranking service that reorders candidates by relevance score.
+- `backend/app/services/hybrid_retrieval_service.py` — hybrid retrieval combining vector and keyword search results via reciprocal rank fusion (RRF).
 - `backend/app/services/summary_service.py` — `summarize_conversation()` turns role/content messages into a factual summary through Ollama's `/api/chat` endpoint; `build_summary_prompt()` merges an existing summary into the prompt so earlier facts survive re-summarization.
 - `backend/app/services/streaming_chat_service.py` — async generator for streamed chat: creates or checks the conversation, persists the user message, loads the stored summary and 10 recent memories, yields `token`/`usage` events from the LLM stream, saves the assistant message only after a complete stream with usage, and rolls back on failure. It does not run automatic conversation summarization.
 - `backend/app/utils/sse.py` — `format_sse(event, data)` builds `event:`/`data:` SSE frames.
@@ -123,6 +128,7 @@ Today's implementation is the first working version, not the final production ar
 - `backend/tests/integration/test_document_ingestion.py` — runs `ingest_document()` against the `pg_session` PostgreSQL/pgvector test database; covers persisted document status/chunk metadata/embeddings for TXT and valid PDF success, no-extractable-text failure, and `failed` document status with no persisted chunks when extraction or embedding generation fails (skipped locally when `TEST_DATABASE_URL` is unset).
 
 - `backend/tests/integration/test_rag_api.py` — integration tests for the `/ai/rag` endpoint, including authentication and empty question validation.
+- `backend/tests/unit/test_ranking_service.py` — unit tests for the ranking service, including reciprocal rank fusion (RRF) combining vector and keyword search results.
 - `backend/tests/unit/test_rag_service.py` — unit tests for the RAG service, including context retrieval and response generation.
 - `backend/tests/unit/test_rag_prompt_service.py` — unit tests for the RAG prompt builder, including prompt construction and untrusted document boundary handling.- `backend/tests/unit/test_document_extraction_service.py` — covers valid TXT/PDF extraction, UTF-8 BOM handling, invalid UTF-8, NUL bytes, wrong PDF header, unsupported extension.
 - `backend/tests/unit/test_auth_service.py` — covers user registration, duplicate registration rejection, and credential authentication.
