@@ -102,6 +102,9 @@ def _split_by_character_boundary(
     min_chunk_size: int,
 ) -> list[str]:
     """Fallback character-level splitting for oversized sentences/paragraphs."""
+    if not text:
+        return []
+
     chunks = []
     start = 0
 
@@ -121,7 +124,15 @@ def _split_by_character_boundary(
         if end == len(text):
             break
 
-        start = end - max(min_chunk_size, 0)
+        # Advance past this chunk, but ensure we make progress.
+        # Use min_chunk_size as a minimum step, but at least 1 character.
+        step = max(1, min_chunk_size)
+        start = end - step
+        # Guard against infinite loop if step >= end (e.g., min_chunk_size > chunk_size)
+        if start >= end:
+            start = end - 1
+        if start < 0:
+            start = 0
 
     return chunks
 
