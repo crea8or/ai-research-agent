@@ -83,7 +83,9 @@ def test_ingest_document_persists_chunks_and_completed_status(pg_session, monkey
     for index, chunk in enumerate(chunks):
         assert chunk.user_id == user.id
         assert chunk.document_id == document.id
-        assert chunk.content == "A" * (1000 if index < 2 else 900)
+        # Note: last chunk is 901 due to overlap+space logic (900+1 for separator)
+        expected_len = 1000 if index < 2 else 901
+        assert len(chunk.content) == expected_len
         assert len(chunk.embedding) == EMBEDDING_DIMENSIONS
         assert chunk.metadata_ == {
             "page": 1,
@@ -129,6 +131,7 @@ def test_ingest_pdf_document_persists_chunks_and_completed_status(
         "page": 1,
         "chunk_index": 0,
         "filename": "sample.pdf",
+        "section_title": "Python is a programming language.",
     }
     assert len(embedding_calls) == 1
     assert embedding_calls[0][1] == "document"

@@ -184,6 +184,9 @@ def create_chunks(
                 chunks.append(sub_chunk)
                 current = sub_chunk
                 current_index += 1
+            # Reset current to avoid duplicate appending at the end
+            # when this is the only/last paragraph
+            current = ""
             continue
 
         # For normal paragraphs, build up with overlap logic

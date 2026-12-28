@@ -1,7 +1,14 @@
-{
-  "description": "RAG evaluation dataset for chunking and retrieval experiments",
-  "creation_date": "2026-12-28",
-  "chunks": [],
-  "queries": [],
-  "relevant_chunks": []
-}
+[
+  {
+    "question": "What is Python?",
+    "answer": "Python is a programming language.",
+    "contexts": ["Python is a programming language."],
+    "ground_truth": "Python is a programming language."
+  },
+  {
+    "question": "What is RAG?",
+    "answer": "Retrieval-Augmented Generation.",
+    "contexts": ["Retrieval-Augmented Generation."],
+    "ground_truth": "Retrieval-Augmented Generation."
+  }
+]
