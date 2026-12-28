@@ -87,11 +87,12 @@ def test_ingest_document_persists_chunks_and_completed_status(pg_session, monkey
         expected_len = 1000 if index < 2 else 901
         assert len(chunk.content) == expected_len
         assert len(chunk.embedding) == EMBEDDING_DIMENSIONS
+        # section_title is the first paragraph's text (full text for text files)
         assert chunk.metadata_ == {
             "page": 1,
             "chunk_index": index,
             "filename": "notes.txt",
-            "section_title": chunk.content,
+            "section_title": "A" * 2500,
         }
 
 
