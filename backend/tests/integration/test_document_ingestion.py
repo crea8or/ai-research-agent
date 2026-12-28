@@ -91,6 +91,7 @@ def test_ingest_document_persists_chunks_and_completed_status(pg_session, monkey
             "page": 1,
             "chunk_index": index,
             "filename": "notes.txt",
+            "section_title": chunk.content,
         }
 
 
