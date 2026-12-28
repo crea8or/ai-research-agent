@@ -367,6 +367,9 @@ Copy `.env.example` to `.env`, then configure:
 - `OLLAMA_MODEL` — Ollama model name. The default is `llama3.2:1b`.
 - `OLLAMA_EMBEDDING_MODEL` — Ollama embedding model name used by `embedding_service.py`. The default is `nomic-embed-text` (pull it with `ollama pull nomic-embed-text`).
 - `EMBEDDING_DIMENSIONS` — expected length of each returned embedding vector. The default is `768`, matching `nomic-embed-text`; mismatched vectors raise `ValueError`.
+- `CHUNK_SIZE` — maximum characters per chunk. Default `1000`. Used by `chunking_service.create_chunks()`.
+- `CHUNK_OVERLAP` — character overlap between consecutive chunks. Default `200`. Used by `chunking_service.create_chunks()`.
+- `MIN_CHUNK_SIZE` — minimum chunk size before forcing a split. Default `100`. Used by `chunking_service.create_chunks()`.
 - `TEST_DATABASE_URL` — optional test-only PostgreSQL URL used by the `pg_session` fixture for vector integration tests. It must name a dedicated database ending in `_test`; when unset, those tests are skipped. CI sets it to the pgvector service database.
 
 Inside Docker, the backend uses host `db` for PostgreSQL and `host.docker.internal` for Ollama. In the browser, the frontend uses `localhost:8000`. Ollama must be running on the host and have the configured model pulled before `/ai/chat` can succeed.

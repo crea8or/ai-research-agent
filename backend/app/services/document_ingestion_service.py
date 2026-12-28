@@ -2,9 +2,13 @@ from uuid import uuid4
 
 from sqlmodel import Session
 
+from app.config import get_settings
 from app.models.document import Document
 from app.repositories import document_repository, vector_repository
-from app.services.chunking_service import split_text
+from app.services.chunking_service import (
+    create_chunks,
+    split_into_paragraphs,
+)
 from app.services.document_extraction_service import extract_text
 from app.services.embedding_service import generate_embeddings
 
@@ -49,19 +53,27 @@ async def ingest_document(
         all_chunks = []
         all_metadata = []
 
+        chunk_index = 0
         for page in pages:
-            page_chunks = split_text(page["text"])
+            paragraphs = split_into_paragraphs(page["text"])
+            page_chunks = create_chunks(
+                paragraphs,
+                chunk_size=get_settings().chunk_size,
+                overlap=get_settings().chunk_overlap,
+                min_chunk_size=get_settings().min_chunk_size,
+            )
 
-            for chunk in page_chunks:
-                all_chunks.append(chunk)
-
+            for _chunk in page_chunks:
+                all_chunks.append(_chunk)
                 all_metadata.append(
                     {
                         "page": page["page"],
-                        "chunk_index": len(all_chunks) - 1,
+                        "chunk_index": chunk_index,
                         "filename": filename,
+                        "section_title": (paragraphs[0] if paragraphs else ""),
                     }
                 )
+                chunk_index += 1
 
         if not all_chunks:
             raise ValueError("No extractable text found in document")
