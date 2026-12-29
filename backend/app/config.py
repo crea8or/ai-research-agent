@@ -23,6 +23,10 @@ class Settings(BaseSettings):
     ollama_embedding_model: str = "nomic-embed-text"
     embedding_dimensions: int = 768
 
+    chunk_size: int = 1000
+    chunk_overlap: int = 200
+    min_chunk_size: int = 100
+
 
 @lru_cache
 def get_settings() -> Settings:

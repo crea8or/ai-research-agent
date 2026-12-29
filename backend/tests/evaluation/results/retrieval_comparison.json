@@ -1,0 +1,12 @@
+{
+  "description": "Retrieval comparison results from chunking and parameter experiments",
+  "date": "2026-12-28",
+  "experiments": [],
+  "summary": {
+    "best_context_precision": None,
+    "best_context_recall": None,
+    "fastest_latency": None,
+    "most_chunks": None,
+    "least_chunks": None
+  }
+}
