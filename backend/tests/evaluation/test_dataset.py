@@ -43,8 +43,9 @@ class TestEvaluationDataset:
 
         dataset = rag_dataset.rag_dataset
         for item in dataset:
+            ctx_type = type(item["reference_contexts"]).__name__
             assert isinstance(item["reference_contexts"], list), (
-                f"reference_contexts should be a list, got {type(item['reference_contexts'])}"
+                f"reference_contexts should be a list, got {ctx_type}"
             )
 
     def test_reference_contexts_not_empty(self):

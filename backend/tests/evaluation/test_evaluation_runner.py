@@ -103,7 +103,7 @@ class TestEvaluationRunner:
 
     def test_metrics_deprecated_imports_are_available(self):
         """Deprecated metric imports from ragas.metrics should still be importable."""
-        # These imports work (with deprecation warning) but may produce different class objects
+        # Imports work with deprecation warning
         from ragas.metrics import (
             AnswerRelevancy,
             ContextRecall,
