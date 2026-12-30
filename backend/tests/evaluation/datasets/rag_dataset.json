@@ -1,14 +1,102 @@
 [
   {
-    "question": "What is Python?",
-    "answer": "Python is a programming language.",
-    "contexts": ["Python is a programming language."],
-    "ground_truth": "Python is a programming language."
+    "question": "What is FastAPI dependency injection?",
+    "reference": "FastAPI uses Depends to provide dependency injection.",
+    "reference_contexts": ["FastAPI supports dependency injection through Depends."]
   },
   {
-    "question": "What is RAG?",
-    "answer": "Retrieval-Augmented Generation.",
-    "contexts": ["Retrieval-Augmented Generation."],
-    "ground_truth": "Retrieval-Augmented Generation."
+    "question": "What is vector search?",
+    "reference": "Vector search retrieves semantically similar content using vector representations.",
+    "reference_contexts": ["Embeddings represent text as numerical vectors. Similar vectors can be retrieved using distance or similarity calculations."]
+  },
+  {
+    "question": "Why do we use chunk overlap?",
+    "reference": "Chunk overlap preserves context across adjacent document chunks.",
+    "reference_contexts": ["Overlapping chunks retain portions of preceding content to reduce loss of context at chunk boundaries."]
+  },
+  {
+    "question": "What are embeddings in NLP?",
+    "reference": "Embeddings are dense vector representations of text that capture semantic meaning.",
+    "reference_contexts": ["Word embeddings map words to high-dimensional vectors where similar words have similar directions.", "Transformers like BERT and GPT generate contextual embeddings that capture meaning in context.", "Embeddings enable mathematical operations on text, such as King - Man + Woman = Queen."]
+  },
+  {
+    "question": "Explain the purpose of a retriever in RAG.",
+    "reference": "The retriever fetches the most relevant chunks from the knowledge base to provide context to the LLM.",
+    "reference_contexts": ["A retriever uses vector similarity search to find chunks semantically related to the user query.", "The retriever reduces hallucination by grounding the LLM's answer in source material.", "Without a retriever, the LLM would rely only on its training data which may be outdated or incorrect."]
+  },
+  {
+    "question": "What is hybrid search?",
+    "reference": "Hybrid search combines vector similarity and keyword-based search to improve retrieval results.",
+    "reference_contexts": ["Vector search captures semantic meaning through embeddings.", "Keyword search matches exact terms or BM25 scores.", "RRF (Reciprocal Rank Fusion) merges results from both approaches for better coverage."]
+  },
+  {
+    "question": "What is the purpose of reranking in RAG?",
+    "reference": "Reranking improves the order of retrieved chunks by re-evaluating their relevance to the query.",
+    "reference_contexts": ["Cross-encoder models compute fine-grained relevance scores between query and candidate chunks.", "Reranking moves the most relevant chunks to the top, improving answer quality.", "Reranking is typically done after initial vector or hybrid retrieval to reorder the top candidates."]
+  },
+  {
+    "question": "What are the limitations of vector search?",
+    "reference": "Vector search may miss relevant results when the query uses different terminology than the text, and it cannot match exact phrases.",
+    "reference_contexts": ["Vector search relies on semantic similarity, which may not capture exact keyword matches.", "Synonyms with different embeddings may be missed without expansion or reranking.", "Pure vector search can return noisy results when the corpus has diverse topics."]
+  },
+  {
+    "question": "How does chunking affect RAG performance?",
+    "reference": "Chunking divides documents into manageable pieces for embedding and retrieval; poor chunking loses context or splits related information.",
+    "reference_contexts": ["Too-large chunks dilute the signal with irrelevant content.", "Too-small chunks may lose the broader topic context.", "Overlapping chunks help preserve context across boundaries by retaining portions of adjacent content."]
+  },
+  {
+    "question": "What is the role of the system prompt in RAG?",
+    "reference": "The system prompt sets the behavior, constraints, and instructions for the LLM's responses in the RAG pipeline.",
+    "reference_contexts": ["A typical system prompt instructs the LLM to use only the provided context for answering.", "System prompts can define the response format, tone, and safety guidelines.", "The system prompt together with retrieved chunks forms the message sent to the LLM."]
+  },
+  {
+    "question": "What is prompt injection in the context of RAG?",
+    "reference": "Prompt injection occurs when user input manipulates the LLM into ignoring instructions or revealing hidden information.",
+    "reference_contexts": ["User queries can contain hidden instructions that override the system prompt.", "RAG systems are vulnerable if retrieved context is not sanitized before inclusion in the prompt.", "Prompt injection can lead to unintended actions or information disclosure."]
+  },
+  {
+    "question": "Explain the difference between summarization and context compression.",
+    "reference": "Summarization condenses multiple messages into a summary, while context compression filters or reorders retrieved chunks to fit within token limits.",
+    "reference_contexts": ["Conversation summarization merges older message histories into a concise summary to reduce token usage.", "Context compression in RAG selects the most relevant chunks and may remove less relevant ones.", "Both techniques aim to stay within the LLM's token limits while preserving essential information."]
+  },
+  {
+    "question": "What is the purpose of a knowledge base in RAG?",
+    "reference": "A knowledge base stores the documents or data that the RAG system retrieves from to augment the LLM's responses.",
+    "reference_contexts": ["The knowledge base can contain PDFs, articles, code documentation, or any textual data.", "Documents are chunked, embedded, and stored in a vector database for efficient similarity search.", "The knowledge base is the source of truth that grounds the LLM's answers in factual information."]
+  },
+  {
+    "question": "How does token budget affect RAG responses?",
+    "reference": "The token budget limits the total number of tokens that can be sent to the LLM, including the system prompt, retrieved context, and the user query.",
+    "reference_contexts": ["If the retrieved context exceeds the token budget, less relevant chunks must be dropped.", "A common strategy is to keep the top-k most relevant chunks within the token limit.", "Exceeding the token budget causes truncation or errors from the LLM."]
+  },
+  {
+    "question": "What is the difference between open-source and proprietary embeddings?",
+    "reference": "Open-source embeddings like nomic-embed-text are freely available and can be run locally, while proprietary embeddings are hosted services with potential cost and privacy considerations.",
+    "reference_contexts": ["Open-source embeddings may have different dimensions and quality compared to proprietary options.", "Local embeddings eliminate network latency and data transmission costs.", "Proprietary embeddings often claim superior performance but require API access and may have usage limits."]
+  },
+  {
+    "question": "How does temperature affect LLM generation in RAG?",
+    "reference": "Temperature controls the randomness of token selection; lower temperatures produce more deterministic outputs, while higher temperatures increase creativity.",
+    "reference_contexts": ["A temperature of 0 produces the most likely token at each step, resulting in deterministic outputs.", "Higher temperatures (e.g., 0.7-1.0) introduce variability and can help avoid repetitive answers.", "In RAG contexts, lower temperatures are often preferred to ensure answers stay grounded in the provided context."]
+  },
+  {
+    "question": "What are evaluation metrics in RAG assessment?",
+    "reference": "Context Precision, Context Recall, Faithfulness, and Answer Relevancy measure different aspects of RAG pipeline quality.",
+    "reference_contexts": ["Context Precision measures whether relevant chunks appear near the top of retrieved results.", "Context Recall measures whether the retrieved context contains information needed to answer the question.", "Faithfulness measures whether the generated answer is supported by retrieved context.", "Answer Relevancy measures whether the generated answer addresses the actual user question."]
+  },
+  {
+    "question": "How does Ragas evaluate RAG applications?",
+    "reference": "Ragas is an open-source evaluation framework that systematically evaluates AI applications using LLM judges instead of manual checking.",
+    "reference_contexts": ["Ragas helps evaluate AI applications systematically instead of manually checking every answer.", "Ragas supports Ollama through its OpenAI-compatible API for local and free evaluation.", "The framework uses metrics like ContextPrecision, ContextRecall, Faithfulness, and AnswerRelevancy."]
+  },
+  {
+    "question": "What is the difference between vector search and keyword search?",
+    "reference": "Vector search uses semantic embeddings to find meaning, while keyword search matches exact terms using BM25 scoring.",
+    "reference_contexts": ["Vector search captures meaning through vector embeddings and similarity calculations", "Keyword search uses BM25 scoring to match exact term frequency in documents", "RRF fusion combines results from both vector and keyword approaches for better coverage"]
+  },
+  {
+    "question": "How does self-querying work in RAG?",
+    "reference": "Self-querying transforms natural language into structured filter queries for retrieval.",
+    "reference_contexts": ["Large language models can parse user queries into entity-value pairs for filtered retrieval", "Filtered retrieval improves precision by applying metadata constraints on document properties", "This enables precise search over structured document fields like author, date, or category"]
   }
 ]

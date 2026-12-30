@@ -291,6 +291,10 @@ This is currently a building block only: there is no endpoint, no vector storage
 
 ## Evaluation
 
+The project has two evaluation systems:
+
+### 1. Existing Harness (deterministic, no LLM judge)
+
 `backend/app/evaluation/` contains a small evaluation harness that runs without the database or HTTP auth layer:
 
 1. `runner.py` reads `backend/evaluations/datasets/general_qa.json` (JSON list of `id`, `question`, `reference_answer`, and `expected_facts`).
@@ -320,20 +324,102 @@ Likely causes are string/float scores (`"4"`, `4.0`), `0` copied from the prompt
 
 Planned direction when fixed: enforce the judge schema through an Ollama JSON Schema `format` (required integer scores 1–5 and string `reason`), fix the contradictory example, include the bad value/case ID in errors, and add mocked unit tests for malformed judge output. Keep invalid output as an error rather than silently coercing it.
 
-### Why no evaluation framework yet?
+### 2. Ragas Framework (RAG-specific LLM evaluation)
 
-We are deliberately implementing the fundamentals ourselves before introducing frameworks.
+The project now integrates **Ragas**, an open-source evaluation framework for RAG applications, keeping evaluation local and free through Ollama's OpenAI-compatible API.
 
-| Tool | Purpose |
+**New files added:**
+
+- `backend/app/evaluation/evaluator_config.py` — Configures Ragas evaluator LLM using Ollama
+- `backend/tests/evaluation/datasets/rag_dataset.json` — 20 question/reference examples covering diverse RAG topics
+- `backend/tests/evaluation/run_evaluation.py` — Connects the actual RAG service to Ragas evaluation
+- `backend/tests/evaluation/test_dataset.py` — 8 validation tests for dataset structure
+- `backend/tests/evaluation/test_evaluator_config.py` — 3 configuration tests
+- `backend/tests/evaluation/test_evaluation_runner.py` — 6 runner integration tests
+
+**Four metrics supported** (all evaluated through Ollama's OpenAI-compatible API):
+
+| Metric | Meaning |
 | --- | --- |
-| DeepEval | LLM testing and evaluation |
-| Ragas | RAG-specific evaluation |
-| LangSmith | Tracing and evaluation |
-| MLflow | Experiment tracking and model evaluation |
-| Promptfoo | Prompt testing and security evaluation |
+| **Context Precision** | Whether relevant chunks appear near the top of retrieved results |
+| **Context Recall** | Whether the retrieved context contains information needed to answer the question |
+| **Faithfulness** | Whether the generated answer is supported by retrieved context |
+| **Answer Relevancy** | Whether the generated answer addresses the actual user question |
 
-The current harness keeps the mechanics explicit: dataset loading, deterministic fact coverage, an LLM-as-judge prompt with schema validation, and report aggregation. These tools are candidates for later milestones when tracing, larger datasets, RAG-specific metrics, or experiment tracking are needed.
+**Sample evaluation results:**
 
+```
+{'context_recall': 1.0, 'faithfulness': 1.0, 
+ 'factual_correctness(mode=f1)': 1.0, 'answer_relevancy': nan}
+```
+
+**Ragas evaluator configuration** (`evaluator_config.py`):
+
+```python
+from openai import OpenAI
+from ragas.llms import llm_factory
+
+def create_evaluator():
+    client = OpenAI(
+        api_key="ollama",
+        base_url="http://localhost:11434/v1",
+    )
+    return llm_factory(
+        "llama3.2:1b",
+        provider="openai",
+        client=client,
+    )
+```
+
+**Running evaluation** (`run_evaluation.py`):
+
+```python
+from app.evaluation.evaluator_config import create_evaluator
+from tests.evaluation.run_evaluation import run_evaluation
+
+evaluator = create_evaluator()
+results = run_evaluation()
+print(results)
+```
+
+**Dataset format** (`rag_dataset.json`): Each entry has `user_input`, `reference`, and `reference_contexts` fields, with at least 20 examples covering different document types and difficulty levels.
+
+**Why Ragas was added:** Keeps evaluation local and free (no paid LLM APIs), supports Ollama through its OpenAI-compatible API, and provides systematic RAG-specific metrics (context precision, recall, faithfulness, answer relevancy) instead of manual fact-coverage-only checking.
+
+### Why Both Systems?
+
+The existing harness provides deterministic fact-coverage and judge-based scoring without requiring embeddings or retrieval — it's a lightweight baseline. The Ragas framework adds RAG-specific metrics that evaluate retrieval quality, context ordering, and answer relevance, which the old harness cannot measure. Both can run simultaneously; the Ragas evaluation is opt-in and runs separately from pytest/startup tests.
+
+### Supported Evaluation Commands
+
+**Inside Docker:**
+
+```bash
+docker compose exec backend python -m app.evaluation.runner  # Existing harness
+# or
+python -m ragas ...  # Ragas (if installed and configured)
+```
+
+**Locally (without Docker):**
+
+```bash
+cd backend
+python -m pytest tests/evaluation/  # Runs all 17 Ragas tests
+# or
+python -c "from app.evaluation.evaluator_config import create_evaluator; ...
+"
+```
+
+### Configuration
+
+No new environment variables are required — Ragas reuses the existing Ollama settings:
+
+- `OLLAMA_BASE_URL` — default `http://host.docker.internal:11434`
+- `OLLAMA_MODEL` — default `llama3.2:1b` (the judge model)
+- `OLLAMA_EMBEDDING_MODEL` — default `nomic-embed-text` (for embeddings)
+- `EMBEDDING_DIMENSIONS` — default `768`
+
+Inside Docker, the backend uses `host.docker.internal` for Ollama. From the host, ensure Ollama is running and the model is pulled: `ollama pull llama3.2:1b`.
 ## Continuous integration
 
 The `.github/workflows/ci.yml` workflow runs on pushes to `main` and pull requests targeting `main`.
