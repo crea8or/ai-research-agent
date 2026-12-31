@@ -21,8 +21,8 @@ Keep docs current in the same change; do not leave stale handoff notes for the n
 
 - Python 3.15+ and Node.js 26+ are required (Docker uses Python 3.15.2 and Node 26 Alpine). `backend/app/dependencies.py` uses Python 3.14+ unparenthesized `except A, B:` syntax; do not rewrite it for older interpreters.
 - Frontend: React 19, Vite 8, TypeScript 7, Tailwind 4, and **oxlint** (not ESLint). There is no frontend test runner.
-- Live chat needs Ollama on the host with the configured model pulled (`ollama pull llama3.2:1b` by default). Backend tests do not need it; the evaluation runner does (it uses live Ollama for both answers and judging).
-- We are deliberately implementing evaluation fundamentals ourselves before introducing frameworks such as DeepEval, Ragas, LangSmith, MLflow, or Promptfoo; see `PROJECT_GUIDE.md` ("Why no evaluation framework yet?").
+- Live chat needs Ollama on the host with the configured model pulled (`ollama pull llama3.2:1b` by default). Backend tests do not need it; live evaluation runs (the deterministic harness and Ragas `tests/evaluation/run_evaluation.py`) do.
+- Evaluation now has both the hand-written harness (fact coverage + LLM judge) and Ragas RAG metrics. `ragas`, `openai`, and `datasets` are required in `backend/requirements.txt` because `tests/evaluation/` imports them in the default pytest suite; Ragas tests mock live calls and need no Ollama.
 - Settings load `.env` from the process CWD; `DATABASE_URL` and `JWT_SECRET_KEY` are required. Root `.env` is for Compose (hostnames `db` and `host.docker.internal`); local runs need `localhost` values or exported env vars. `.env.example` placeholders are not valid as-is (`JWT_ALGORITHM=hashing_algorithm` must be `HS256`).
 
 ## Backend commands (from `backend/`)

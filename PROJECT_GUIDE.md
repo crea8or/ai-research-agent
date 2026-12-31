@@ -114,7 +114,7 @@ Today's implementation is the first working version, not the final production ar
 - `backend/app/exceptions/handlers.py` — global unexpected-exception response handler.
 - `backend/app/logging_config.py` — application logging configuration.
 - `backend/app/services/` — service-layer code shared with or reused by routes.
-- `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, dotenv, Ruff, and test dependencies.
+- `backend/requirements.txt` — FastAPI, Uvicorn, SQLModel, PostgreSQL, Alembic, Pydantic Settings, dotenv, pgvector, document parsing, embeddings, Ragas/OpenAI evaluation dependencies, Ruff, and test dependencies.
 - `backend/pyproject.toml` — Ruff line length, Python target version, and lint rules.
 - `backend/tests/conftest.py` — shared pytest fixtures: an SQLite test database with every model registered, a `client` with dependency overrides, a `db_session`, a persisted `user` for tests that need a real `users.id`, and a PostgreSQL/pgvector `pg_session` enabled by `TEST_DATABASE_URL` (it enables the `vector` extension, drops and recreates tables before each test so every test starts clean, and requires a dedicated database whose name ends in `_test`; the last test's committed rows remain inspectable after the run, and vector tests skip locally when the variable is unset).
 - `backend/tests/unit/` — unit tests for authentication services (`test_auth_service.py`), memory validation (`test_memory_service.py`), embedding generation (`test_embedding_service.py`), security helpers (`test_security.py`), context-window selection (`test_context_service.py`), health checks (`test_health_service.py`), in-memory metrics (`test_metrics_service.py`), document extraction/chunking (`test_document_extraction_service.py`, `test_chunking_service.py`), evaluation (`test_evaluation.py`, `test_evaluation_dataset.py`), and SSE frame formatting (`test_sse.py`).
@@ -388,7 +388,7 @@ print(results)
 
 ### Why Both Systems?
 
-The existing harness provides deterministic fact-coverage and judge-based scoring without requiring embeddings or retrieval — it's a lightweight baseline. The Ragas framework adds RAG-specific metrics that evaluate retrieval quality, context ordering, and answer relevance, which the old harness cannot measure. Both can run simultaneously; the Ragas evaluation is opt-in and runs separately from pytest/startup tests.
+The existing harness provides deterministic fact-coverage and judge-based scoring without requiring embeddings or retrieval — it's a lightweight baseline. The Ragas framework adds RAG-specific metrics that evaluate retrieval quality, context ordering, and answer relevance, which the old harness cannot measure. Both can run simultaneously. The Ragas **unit tests** under `backend/tests/evaluation/` run with the default `pytest` suite and need the `ragas`/`openai` packages from `requirements.txt`, but they mock live evaluation calls and do not need Ollama. Running the Ragas **evaluation** (`tests/evaluation/run_evaluation.py`) is opt-in and uses live Ollama.
 
 ### Supported Evaluation Commands
 
