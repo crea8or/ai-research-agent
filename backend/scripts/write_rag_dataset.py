@@ -1,0 +1,1 @@
+﻿import json\nds = [{question: Test question, reference: Test reference, reference_contexts: [Test context]}]; f = open(tests/evaluation/datasets/rag_dataset.json, w, encoding=utf-8); json.dump(ds, f, indent=2, ensure_ascii=False); f.close(); print(Written, len(ds), examples)

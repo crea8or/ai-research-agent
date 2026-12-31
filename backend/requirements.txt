@@ -21,3 +21,8 @@ pgvector
 pypdf
 python-multipart
 sentence-transformers
+
+# Evaluation
+ragas
+openai
+datasets
